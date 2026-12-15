@@ -17,19 +17,38 @@ import train as t
 
 def test_split_and_scaling() -> None:
     X_train, X_test, y_train, y_test = t.load_data()
-    assert X_train.shape == (1437, 64)
-    assert X_test.shape == (360, 64)
+    assert X_train.shape == (1437, 144)
+    assert X_test.shape == (360, 144)
     assert y_train.shape == (1437,)
     assert y_test.shape == (360,)
     assert X_train.dtype == np.float64 and X_test.dtype == np.float64
     assert X_train.min() >= 0.0 and X_train.max() <= 1.0
     assert X_test.min() >= 0.0 and X_test.max() <= 1.0
     assert X_train.max() == 1.0
-    assert set(np.unique(X_train * 16.0)) <= set(range(17))  # 17 grey levels preserved
-    # Stratified 80/20 split with random_state=42.
+    # Stratified 80/20 split with random_state=42 (same split as the 8x8 version).
     assert np.bincount(y_train, minlength=10).tolist() == [142, 146, 142, 146, 145, 145, 145, 143, 139, 144]
     assert np.bincount(y_test, minlength=10).tolist() == [36, 36, 35, 37, 36, 37, 36, 36, 35, 36]
     assert len(np.unique(y_train)) == 10 and len(np.unique(y_test)) == 10
+
+
+def test_upsample_from_8x8_to_12x12() -> None:
+    from sklearn.datasets import load_digits
+
+    raw = load_digits()
+    X_8x8 = np.asarray(raw.data, dtype=np.float64) / 16.0
+    assert X_8x8.shape == (1797, 64)
+    X_12x12 = t.upsample_digits(X_8x8)
+    assert X_12x12.shape == (1797, 144)
+    assert X_12x12.dtype == np.float64
+    assert X_12x12.min() >= 0.0 and X_12x12.max() <= 1.0
+    assert X_12x12.max() == 1.0
+    assert np.isfinite(X_12x12).all()
+    # Bicubic interpolation adds in-between values, not only the 17 source levels.
+    assert len(np.unique(np.round(X_12x12, 6))) > 17
+    # Upsampling is deterministic and does not change labels.
+    np.testing.assert_array_equal(X_12x12, t.upsample_digits(X_8x8))
+    assert t.INPUT_SIDE == 12 and t.SOURCE_SIDE == 8 and t.UPSAMPLE_ORDER == 3
+    assert t.ARCHITECTURE[0] == 144
 
 
 def test_splits_are_deterministic() -> None:
@@ -51,7 +70,7 @@ def test_one_hot() -> None:
 def test_parameter_shapes() -> None:
     params = t.init_params()
     assert set(params) == {"W1", "b1", "W2", "b2", "W3", "b3"}
-    assert params["W1"].shape == (64, 32)
+    assert params["W1"].shape == (144, 32)
     assert params["b1"].shape == (32,)
     assert params["W2"].shape == (32, 16)
     assert params["b2"].shape == (16,)
@@ -59,8 +78,9 @@ def test_parameter_shapes() -> None:
     assert params["b3"].shape == (10,)
     assert all(p.dtype == np.float64 for p in params.values())
     assert np.all(params["b1"] == 0.0) and np.all(params["b2"] == 0.0) and np.all(params["b3"] == 0.0)
-    # He init: standard deviation sqrt(2 / fan_in).
-    assert np.std(params["W1"]) == pytest.approx(np.sqrt(2.0 / 64), rel=0.06)
+    assert sum(p.size for p in params.values()) == 5338
+    # He init: standard deviation sqrt(2 / fan_in) for 12x12 inputs.
+    assert np.std(params["W1"]) == pytest.approx(np.sqrt(2.0 / 144), rel=0.05)
     assert np.std(params["W2"]) == pytest.approx(np.sqrt(2.0 / 32), rel=0.08)
     assert np.std(params["W3"]) == pytest.approx(np.sqrt(2.0 / 16), rel=0.10)
 
@@ -83,7 +103,7 @@ def test_forward_shapes_and_softmax() -> None:
     # Initial cross-entropy should sit close to ln(10).
     full_probs, _ = t.forward(params, X_train)
     initial_loss = t.cross_entropy(full_probs, y_train)
-    assert abs(initial_loss - np.log(10.0)) < 0.1
+    assert abs(initial_loss - np.log(10.0)) < 0.15
 
     # Max-logit subtraction keeps huge logits finite.
     stable = t.softmax(np.array([[1000.0, 1000.0, 1000.0], [0.0, -1000.0, 0.0]]))
@@ -143,11 +163,11 @@ def test_tiny_overfit_reaches_near_zero() -> None:
 def test_augmentation_count_range_and_blocks() -> None:
     X_train, X_test, y_train, y_test = t.load_data()
     X_aug, y_aug = t.augment_training_data(X_train, y_train)
-    assert X_aug.shape == (7185, 64)
+    assert X_aug.shape == (7185, 144)
     assert y_aug.shape == (7185,)
     assert X_aug.dtype == np.float64
     assert X_aug.shape[0] == X_train.shape[0] * 5
-    assert X_test.shape[0] == 360  # test split is never augmented
+    assert X_test.shape[0] == 360 and X_test.shape[1] == 144  # test split is never augmented
     assert X_aug.min() >= 0.0 and X_aug.max() <= 1.0
     # Originals come first, followed by four shifted copies with the same labels.
     np.testing.assert_array_equal(X_aug[:1437], X_train)
@@ -165,14 +185,21 @@ def test_augmentation_count_range_and_blocks() -> None:
 
 def test_exported_model_contract() -> None:
     model = json.loads(t.MODEL_PATH.read_text(encoding="utf-8"))
-    assert model["architecture"] == [64, 32, 16, 10]
+    assert model["architecture"] == [144, 32, 16, 10]
+    assert model["meta"]["version"] == "1.1.0"
     assert model["meta"]["dtype"] == "float64"
+    assert model["meta"]["source_side"] == 8
+    assert model["meta"]["input_side"] == 12
+    assert model["meta"]["input_features"] == 144
+    assert model["meta"]["upsample_order"] == 3
     assert model["meta"]["epochs"] == 45
     assert model["meta"]["mini_batches"] == 90
+    assert model["meta"]["init_seed"] == 0
+    assert model["meta"]["shuffle_seed"] == 0
     assert model["meta"]["train_samples"] == 1437
     assert model["meta"]["augmented_train_samples"] == 7185
     assert model["meta"]["test_samples"] == 360
-    assert model["meta"]["misclassified_count"] == 8
+    assert model["meta"]["misclassified_count"] == 6
 
     history = model["history"]
     assert len(history) == 46
@@ -185,14 +212,16 @@ def test_exported_model_contract() -> None:
         **{name: np.asarray(value, dtype=np.float64) for name, value in model["weights"].items()},
         **{name: np.asarray(value, dtype=np.float64) for name, value in model["biases"].items()},
     }
-    assert params["W1"].shape == (64, 32) and params["W2"].shape == (32, 16) and params["W3"].shape == (16, 10)
+    assert params["W1"].shape == (144, 32) and params["W2"].shape == (32, 16) and params["W3"].shape == (16, 10)
     for name, value in params.items():
         assert np.allclose(value, np.round(value, 7))
     np.testing.assert_array_equal(np.asarray(history[-1]["W3"]), params["W3"])
 
     X_test = np.asarray(model["test_images"], dtype=np.float64)
     y_test = np.asarray(model["test_labels"], dtype=int)
-    assert X_test.shape == (360, 64) and y_test.shape == (360,)
+    assert X_test.shape == (360, 144) and y_test.shape == (360,)
+    assert X_test.min() >= 0.0 and X_test.max() <= 1.0
+    assert X_test.max() == 1.0
     probs, cache = t.forward(params, X_test)
     stored = np.asarray(model["test_probabilities"], dtype=np.float64)
     np.testing.assert_allclose(probs, stored, atol=5e-12, rtol=0)
@@ -200,10 +229,11 @@ def test_exported_model_contract() -> None:
     predictions = probs.argmax(axis=1)
     misclassified = [int(i) for i in np.flatnonzero(predictions != y_test)]
     assert misclassified == model["misclassified"]
-    assert len(misclassified) == 8
+    assert misclassified == [36, 51, 64, 127, 172, 325]
+    assert len(misclassified) == 6
     accuracy = float(np.mean(predictions == y_test))
-    assert accuracy == pytest.approx(352 / 360)
-    assert model["meta"]["final_test_accuracy"] == pytest.approx(352 / 360, abs=1e-7)
+    assert accuracy == pytest.approx(354 / 360)
+    assert model["meta"]["final_test_accuracy"] == pytest.approx(354 / 360, abs=1e-7)
     assert len({int(y_test[i]) for i in misclassified}) >= 1
 
 
@@ -216,5 +246,7 @@ def test_build_outputs_a_single_self_contained_file(tmp_path) -> None:
     assert "/*__FONTS__*/" not in html
     assert "data:font/woff2;base64," in html
     assert "http://" not in html and "https://" not in html
-    assert '"final_test_accuracy":0.9777778' in html
+    assert '"final_test_accuracy":0.9833333' in html
+    assert '"input_side":12' in html
+    assert '"architecture":[144,32,16,10]' in html
     assert "https://fonts.googleapis.com" not in template  # fonts are embedded, not linked

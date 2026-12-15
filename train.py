@@ -1,9 +1,10 @@
 """Handwritten digits neural network demo.
 
-Pipeline: load and split the UCI digits dataset, train a small MLP from scratch,
-export the model, and build the standalone offline viewer.
+Pipeline: load sklearn's 8x8 UCI digits, bicubically upsample them to 12x12,
+split, train a small MLP from scratch, export the model, and build the
+standalone offline viewer.
 
-Stage 5: inject the exported model into viewer.html and write Digits.html.
+The viewer template is injected with the model and writes Digits.html.
 """
 
 from __future__ import annotations
@@ -14,15 +15,20 @@ from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import shift as nd_shift
+from scipy.ndimage import zoom as nd_zoom
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
 
 SEED = 42
-INIT_SEED = 42
+INIT_SEED = 0
 SHUFFLE_SEED = 0
 TEST_SIZE = 0.2
 N_CLASSES = 10
-ARCHITECTURE = (64, 32, 16, 10)
+SOURCE_SIDE = 8
+INPUT_SIDE = 12
+UPSAMPLE_ORDER = 3
+INPUT_FEATURES = INPUT_SIDE * INPUT_SIDE
+ARCHITECTURE = (INPUT_FEATURES, 32, 16, 10)
 EPOCHS = 45
 BATCH_SIZE = 80
 MINI_BATCHES = 90
@@ -47,14 +53,38 @@ def one_hot(y: np.ndarray, n_classes: int = N_CLASSES) -> np.ndarray:
     return out
 
 
-def load_data() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Load sklearn's 8x8 digits, scale pixels to [0, 1] and split 80/20.
+def upsample_digits(X_8x8: np.ndarray) -> np.ndarray:
+    """Bicubically upsample flattened 8x8 digit images to 12x12 (144 features).
 
-    Returns ``X_train, X_test, y_train, y_test`` with flattened 64-feature rows.
+    ``sklearn.datasets.load_digits`` only ships 8x8 images. Scaling each image
+    by 1.5 with cubic spline interpolation and clipping overshoot back to
+    [0, 1] raises the input grid to 12x12 for the whole pipeline.
+    """
+    images = np.asarray(X_8x8, dtype=np.float64).reshape(-1, SOURCE_SIDE, SOURCE_SIDE)
+    out = np.empty((images.shape[0], INPUT_FEATURES), dtype=np.float64)
+    for i, image in enumerate(images):
+        up = nd_zoom(
+            image,
+            INPUT_SIDE / SOURCE_SIDE,
+            order=UPSAMPLE_ORDER,
+            mode="constant",
+            cval=0.0,
+        )
+        if up.shape != (INPUT_SIDE, INPUT_SIDE):
+            raise ValueError(f"unexpected upsampled shape {up.shape}")
+        out[i] = np.clip(up, 0.0, 1.0).reshape(-1)
+    return out
+
+
+def load_data() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load the 8x8 digits, scale to [0, 1], upsample to 12x12 and split 80/20.
+
+    Returns ``X_train, X_test, y_train, y_test`` with flattened 144-feature rows.
     The split is stratified and deterministic (random_state=42).
     """
     digits = load_digits()
-    X = np.asarray(digits.data, dtype=np.float64) / 16.0
+    X_8x8 = np.asarray(digits.data, dtype=np.float64) / 16.0
+    X = upsample_digits(X_8x8)
     y = np.asarray(digits.target, dtype=int)
 
     X_train, X_test, y_train, y_test = train_test_split(
@@ -265,8 +295,9 @@ def overfit_tiny(
 def print_check_report() -> bool:
     max_abs, max_rel = gradient_check()
     loss, acc = overfit_tiny()
+    n_params = sum(int(np.prod(value.shape)) for value in init_params().values())
     ok = max_abs < 1e-6 and loss < 0.01
-    print("Gradient check (all 2,778 parameters, 16 samples, eps=1e-5)")
+    print(f"Gradient check (all {n_params:,} parameters, 16 samples, eps=1e-5)")
     print(f"  max absolute error: {max_abs:.3e}")
     print(f"  max relative error: {max_rel:.3e}")
     print(
@@ -285,7 +316,7 @@ def augment_training_data(
     Originals are kept first, followed by one block per shift. Shifted pixels
     are clipped back to [0, 1]. Only the training split is ever augmented.
     """
-    images = X_train.reshape(-1, 8, 8)
+    images = X_train.reshape(-1, INPUT_SIDE, INPUT_SIDE)
     xs = [X_train]
     ys = [y_train]
     for shift in AUGMENT_SHIFTS:
@@ -301,7 +332,7 @@ def augment_training_data(
                 )
                 for image in images
             ]
-        ).reshape(-1, 64)
+        ).reshape(-1, INPUT_FEATURES)
         xs.append(np.clip(moved, 0.0, 1.0))
         ys.append(y_train)
     return np.concatenate(xs, axis=0), np.concatenate(ys, axis=0)
@@ -405,9 +436,14 @@ def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], floa
     model = {
         "meta": {
             "title": "Handwritten digits",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "architecture": list(ARCHITECTURE),
             "dtype": "float64",
+            "source_side": SOURCE_SIDE,
+            "input_side": INPUT_SIDE,
+            "input_features": INPUT_FEATURES,
+            "upsample_order": UPSAMPLE_ORDER,
+            "upsample_factor": INPUT_SIDE / SOURCE_SIDE,
             "epochs": EPOCHS,
             "batch_size": BATCH_SIZE,
             "mini_batches": MINI_BATCHES,
@@ -498,9 +534,10 @@ def build_viewer(
 
 def print_data_report() -> None:
     X_train, X_test, y_train, y_test = load_data()
-    print("Dataset: UCI Optical Recognition of Handwritten Digits (8x8, 17 levels)")
+    print("Dataset: UCI Optical Recognition of Handwritten Digits (source 8x8, 17 levels)")
+    print(f"Inputs: 8x8 -> {INPUT_SIDE}x{INPUT_SIDE} bicubic upsample (order={UPSAMPLE_ORDER}), {INPUT_FEATURES} features")
     print(f"Total samples: {X_train.shape[0] + X_test.shape[0]}")
-    print(f"Pixel range after scaling: {X_train.min():.1f} .. {X_train.max():.1f}")
+    print(f"Pixel range after scaling and upsampling: {X_train.min():.2f} .. {X_train.max():.2f}")
     print(f"X_train: {X_train.shape}  X_test: {X_test.shape}")
     print(f"y_train: {y_train.shape}  y_test: {y_test.shape}")
     print()

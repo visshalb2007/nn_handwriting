@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Handwritten digits · neural network demo</title>
-<meta name="description" content="Draw a digit and watch a tiny 64 → 32 → 16 → 10 neural network classify it live. Fully offline.">
+<meta name="description" content="Draw a digit and watch a tiny 144 → 32 → 16 → 10 neural network classify it live on 12 × 12 inputs. Fully offline.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
 <style>
@@ -484,12 +484,12 @@ kbd {
 }
 .mini-grid {
   flex: none;
-  width: 60px; height: 60px;
+  width: 72px; height: 72px;
   padding: 4px;
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  grid-template-rows: repeat(8, 1fr);
-  gap: 2px;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: repeat(12, 1fr);
+  gap: 1.2px;
   background: #070707;
   border: 1px solid #1e1e1b;
   border-radius: 6px;
@@ -1351,11 +1351,11 @@ kbd {
         <h1>Handwritten <em>digits</em></h1>
       </div>
       <p class="brand-meta">
-        <span class="sr-only">Neural network: 64 to 32 to 16 to 10</span>
+        <span class="sr-only">Neural network: 144 to 32 to 16 to 10</span>
         <span class="pulse" aria-hidden="true"></span>
         <span aria-hidden="true">NEURAL NETWORK</span>
         <span class="brand-sep" aria-hidden="true">/</span>
-        <span class="brand-arch" aria-hidden="true">64 → 32 → 16 → 10</span>
+        <span class="brand-arch" aria-hidden="true">144 → 32 → 16 → 10</span>
       </p>
     </div>
 
@@ -1418,8 +1418,8 @@ kbd {
           <div class="input-strip">
             <div class="mini-grid" id="miniGrid" aria-hidden="true"></div>
             <div class="input-strip-copy">
-              <span class="micro-label">8 × 8 input</span>
-              <span class="input-strip-note" id="inputNote">64 pixels · normalized 0–1</span>
+              <span class="micro-label">12 × 12 input</span>
+              <span class="input-strip-note" id="inputNote">144 pixels · normalized 0–1</span>
             </div>
             <span class="micro-value" id="inkMeta">sample 014 / 360</span>
           </div>
@@ -1433,7 +1433,7 @@ kbd {
 
           <div class="diagram-wrap">
             <div class="diagram-scroll" id="diagramScroll" tabindex="0" aria-label="Network diagram. Scroll horizontally on small screens.">
-              <canvas id="networkCanvas" role="img" aria-label="Network diagram: 8 by 8 input pixels, 32 unit hidden layer, 16 unit hidden layer, and 10 softmax outputs."></canvas>
+              <canvas id="networkCanvas" role="img" aria-label="Network diagram: 12 by 12 input pixels, 32 unit hidden layer, 16 unit hidden layer, and 10 softmax outputs."></canvas>
             </div>
             <span class="scroll-hint" id="scrollHint" aria-hidden="true">scroll →</span>
           </div>
@@ -1578,7 +1578,7 @@ kbd {
 
     <footer class="meta-bar">
       <p class="meta-score" id="scoreLine"><strong>97.8%</strong> on 360 held-out digits<span class="meta-sep">·</span><span id="errorCount">8 misclassified</span></p>
-      <p class="meta-credit">UCI Optical Recognition of Handwritten Digits · 8 × 8 · float64</p>
+      <p class="meta-credit">UCI digits · 8 × 8 → 12 × 12 bicubic · float64</p>
       <div class="shortcuts" id="shortcuts">
         <button class="shortcuts-btn" id="shortcutsBtn" type="button" aria-expanded="false" aria-controls="shortcutsPop">Shortcuts <kbd>?</kbd></button>
         <div class="shortcuts-pop" id="shortcutsPop" role="dialog" aria-label="Keyboard shortcuts">
@@ -1611,6 +1611,10 @@ kbd {
   const N_H1 = ARCH[1];
   const N_H2 = ARCH[2];
   const N_OUT = ARCH[3];
+  const GRID_SIDE = (MODEL.meta && MODEL.meta.input_side) || Math.round(Math.sqrt(N_INPUT));
+  const GRID_CELLS = GRID_SIDE * GRID_SIDE;
+  // The drawn digit's longest side fills 12 - 2 = 10 cells, leaving a 1-cell margin.
+  const GRID_TARGET_EXTENT = GRID_SIDE - 2;
 
   /* ============================================================== helpers */
 
@@ -1687,12 +1691,12 @@ kbd {
   }
 
   /**
-   * Run one 64-dimensional input through 64 -> 32 ReLU -> 16 ReLU -> 10 softmax.
+   * Run one 12x12 input (144 values) through 144 -> 32 ReLU -> 16 ReLU -> 10 softmax.
    * Everything is float64, matching the NumPy export.
    */
-  function forward(x64) {
-    if (!x64 || x64.length !== N_INPUT) throw new Error("forward expects 64 inputs");
-    const x = Float64Array.from(x64);
+  function forward(input) {
+    if (!input || input.length !== N_INPUT) throw new Error(`forward expects ${N_INPUT} inputs`);
+    const x = Float64Array.from(input);
     const z1 = denseVec(x, WEIGHTS.W1, BIASES.b1);
     const a1 = reluVec(z1);
     const z2 = denseVec(a1, WEIGHTS.W2, BIASES.b2);
@@ -1729,7 +1733,7 @@ kbd {
   const PAD_SPACE = 320;
   const PAD_STROKE_WIDTH = 20;
   const RASTER_SIZE = 64;
-  const TARGET_EXTENT = 6;
+  const TARGET_EXTENT = GRID_TARGET_EXTENT;
   const ALPHA_FLOOR = 0.04;
   const PAD_DPR_CAP = 2;
 
@@ -1769,20 +1773,21 @@ kbd {
   }
 
   /**
-   * Turn a square ink mask into the 8x8 input vector:
+   * Turn a square ink mask into the 12x12 input vector (144 values):
    *   1. crop to the ink bounding box
-   *   2. scale the longest side to 6 pixels with area averaging
+   *   2. scale the longest side to 10 pixels (12 - 2) with area averaging
    *   3. center the patch by its centre of mass with a sub-pixel deposit
    *   4. normalise the peak to 1
    */
   function preprocessMask(mask, size) {
     const S = size || Math.round(Math.sqrt(mask.length));
+    const gridCenter = GRID_SIDE / 2;
     const empty = {
-      features: new Float64Array(64),
+      features: new Float64Array(GRID_CELLS),
       empty: true,
       bbox: null,
       patch: [0, 0],
-      com: [4, 4],
+      com: [gridCenter, gridCenter],
       shift: [0, 0],
     };
     if (!mask || mask.length !== S * S || S < 1) return empty;
@@ -1821,10 +1826,10 @@ kbd {
 
     const comX = sumX / total;
     const comY = sumY / total;
-    // Cell (i, j) covers [i, i+1) x [j, j+1); the grid centre is (4, 4).
-    const shiftX = 4.0 - comX;
-    const shiftY = 4.0 - comY;
-    const out = new Float64Array(64);
+    // Cell (i, j) covers [i, i+1) x [j, j+1); the grid centre is (6, 6).
+    const shiftX = gridCenter - comX;
+    const shiftY = gridCenter - comY;
+    const out = new Float64Array(GRID_CELLS);
     for (let py = 0; py < ph; py++) {
       for (let px = 0; px < pw; px++) {
         const v = patch[py * pw + px];
@@ -1842,14 +1847,16 @@ kbd {
           [ix + 1, iy + 1, fx * fy],
         ];
         for (const [cx, cy, weight] of deposits) {
-          if (cx >= 0 && cx < 8 && cy >= 0 && cy < 8) out[cy * 8 + cx] += v * weight;
+          if (cx >= 0 && cx < GRID_SIDE && cy >= 0 && cy < GRID_SIDE) {
+            out[cy * GRID_SIDE + cx] += v * weight;
+          }
         }
       }
     }
     let maxV = 0;
-    for (let i = 0; i < 64; i++) if (out[i] > maxV) maxV = out[i];
+    for (let i = 0; i < GRID_CELLS; i++) if (out[i] > maxV) maxV = out[i];
     if (maxV > 0) {
-      for (let i = 0; i < 64; i++) out[i] = clamp(out[i] / maxV, 0, 1);
+      for (let i = 0; i < GRID_CELLS; i++) out[i] = clamp(out[i] / maxV, 0, 1);
     }
     return {
       features: out,
@@ -2087,19 +2094,19 @@ kbd {
     ctx.restore();
   }
 
-  /** Render an 8x8 feature vector as rounded pixel tiles (used for held-out samples). */
+  /** Render a 12x12 feature vector as rounded pixel tiles (used for held-out samples). */
   function drawFeatureBlock(ctx, features, width, height) {
-    const cell = (Math.min(width, height) * 0.86) / 8;
+    const cell = (Math.min(width, height) * 0.88) / GRID_SIDE;
     const gap = cell * 0.1;
-    const span = cell * 8;
+    const span = cell * GRID_SIDE;
     const x0 = (width - span) / 2;
     const y0 = (height - span) / 2;
     const base = [10, 10, 9];
     const ink = [242, 239, 232];
-    for (let r = 0; r < 8; r++) {
-      for (let c = 0; c < 8; c++) {
-        const v = clamp(features[r * 8 + c], 0, 1);
-        roundRectPath(ctx, x0 + c * cell + gap / 2, y0 + r * cell + gap / 2, cell - gap, cell - gap, cell * 0.17);
+    for (let r = 0; r < GRID_SIDE; r++) {
+      for (let c = 0; c < GRID_SIDE; c++) {
+        const v = clamp(features[r * GRID_SIDE + c], 0, 1);
+        roundRectPath(ctx, x0 + c * cell + gap / 2, y0 + r * cell + gap / 2, cell - gap, cell - gap, cell * 0.18);
         ctx.fillStyle = v <= 0.015 ? "#0e0e0d" : mixRgb(base, ink, 0.14 + v * 0.86);
         ctx.fill();
       }
@@ -2116,7 +2123,7 @@ kbd {
     lastLiveAt: 0,
     sampleFeatures: null,
     samples: [],           // full-resolution sample snapshots for thumbnails
-    features: new Float64Array(64),
+    features: new Float64Array(GRID_CELLS),
     result: null,
     activeRecordId: null,
     testCursor: 0,
@@ -2144,7 +2151,7 @@ kbd {
   let padView = { w: 278, h: 278, dpr: 1 };
 
   const miniCells = [];
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < GRID_CELLS; i++) {
     const cell = document.createElement("span");
     cell.className = "mini-cell";
     miniGrid.appendChild(cell);
@@ -2187,7 +2194,7 @@ kbd {
   }
 
   function updateMiniGrid() {
-    for (let i = 0; i < 64; i++) {
+    for (let i = 0; i < GRID_CELLS; i++) {
       const v = clamp(state.features[i] || 0, 0, 1);
       miniCells[i].style.backgroundColor = v <= 0.004 ? "#141413" : mixRgb([20, 20, 19], [242, 239, 232], v);
     }
@@ -2211,11 +2218,11 @@ kbd {
     undoBtn.disabled =
       state.source === "demo" || !(state.padMode === "draw" && state.strokes.length > 0);
     let meta = "no input yet";
-    let note = "64 pixels · normalized 0–1";
+    let note = `${GRID_CELLS} pixels · normalized 0–1`;
     let aria = "Drawing pad. Draw a digit from zero to nine with a mouse, pen or finger.";
     if (state.source === "drawing") {
       meta = "your ink";
-      note = "64 pixels · normalized 0–1";
+      note = `${GRID_CELLS} pixels · normalized 0–1`;
       aria = "Drawing pad with your strokes. Keep drawing or press C to clear.";
     } else if (state.source === "test") {
       meta = `sample ${pad3((state.sampleIndex || 0) + 1)} / ${MODEL.test_images.length}`;
@@ -2228,14 +2235,14 @@ kbd {
     } else if (state.source === "mine") {
       const rec = state.myTests.find((r) => r.id === state.activeRecordId);
       meta = `saved ${rec ? "#" + pad2(rec.id) : ""}`.trim();
-      note = "saved drawing · 8 × 8";
+      note = `saved drawing · ${GRID_SIDE} × ${GRID_SIDE}`;
       aria = `Drawing pad showing a saved drawing from My Tests, predicted ${state.result ? state.result.pred : "unknown"}.`;
     } else if (state.source === "demo") {
       const total = typeof DEMO_DIGITS !== "undefined" ? DEMO_DIGITS.length : 0;
       const current = typeof demo !== "undefined" ? demo.index + 1 : 1;
       const isPlaying = typeof demo !== "undefined" && demo.active;
       meta = `demo ${current} / ${total}`;
-      note = "stroke path · 8 × 8";
+      note = `stroke path · ${GRID_SIDE} × ${GRID_SIDE}`;
       aria = `Drawing pad ${isPlaying ? "replaying" : "showing"} pre-recorded demo digit ${current} of ${total}.`;
     }
     inkMetaEl.textContent = meta;
@@ -2253,7 +2260,7 @@ kbd {
     state.sampleFeatures = null;
     state.samples = [];
     state.activeRecordId = null;
-    state.features = new Float64Array(64);
+    state.features = new Float64Array(GRID_CELLS);
     state.result = null;
     state.trueLabel = null;
     state.sampleIndex = null;
@@ -2421,16 +2428,16 @@ kbd {
     const bottom = 42;
     const usable = Math.max(120, h - top - bottom);
     const cy = top + usable / 2;
-    const cell = clamp(w * 0.018, 8.0, 11.8);
-    const block = cell * 8;
+    const cell = clamp(w * 0.0125, 5.6, 8.0);
+    const block = cell * GRID_SIDE;
     const xIn = Math.max(block / 2 + 11, w * 0.085);
     const xH1 = w * 0.385;
     const xH2 = w * 0.615;
     const xOut = w * 0.855;
     const input = [];
     for (let i = 0; i < N_INPUT; i++) {
-      const r = Math.floor(i / 8);
-      const c = i % 8;
+      const r = Math.floor(i / GRID_SIDE);
+      const c = i % GRID_SIDE;
       input.push({
         x: xIn - block / 2 + (c + 0.5) * cell,
         y: cy - block / 2 + (r + 0.5) * cell,
@@ -2457,7 +2464,7 @@ kbd {
       cols: { input: xIn, h1: xH1, h2: xH2, out: xOut },
       input, h1, h2, out,
       labels: [
-        { x: xIn, text: "8 × 8 pixels" },
+        { x: xIn, text: `${GRID_SIDE} × ${GRID_SIDE} pixels` },
         { x: xH1, text: "32 ReLU" },
         { x: xH2, text: "16 ReLU" },
         { x: xOut, text: "Softmax" },
@@ -2631,13 +2638,13 @@ kbd {
 
   function drawPixelCells(ctx, x) {
     const layout = netLayout;
-    const gap = Math.max(1.0, layout.cell * 0.11);
-    const r = Math.max(1.2, layout.cell * 0.16);
+    const gap = Math.max(0.8, layout.cell * 0.11);
+    const r = Math.max(1.0, layout.cell * 0.16);
     const x0 = layout.blockX - layout.block / 2;
     const y0 = layout.blockY - layout.block / 2;
     for (let i = 0; i < N_INPUT; i++) {
-      const row = Math.floor(i / 8);
-      const col = i % 8;
+      const row = Math.floor(i / GRID_SIDE);
+      const col = i % GRID_SIDE;
       const v = clamp(x[i] || 0, 0, 1);
       roundRectPath(ctx, x0 + col * layout.cell + gap / 2, y0 + row * layout.cell + gap / 2, layout.cell - gap, layout.cell - gap, r);
       ctx.fillStyle = v <= 0.015 ? "#111110" : mixRgb([28, 28, 25], [242, 239, 232], clamp(v, 0, 1));
@@ -2869,9 +2876,9 @@ kbd {
     const bx = netLayout.blockX - half;
     const by = netLayout.blockY - half;
     if (mx >= bx && mx < bx + netLayout.block && my >= by && my < by + netLayout.block) {
-      const col = clamp(Math.floor((mx - bx) / netLayout.cell), 0, 7);
-      const row = clamp(Math.floor((my - by) / netLayout.cell), 0, 7);
-      return { layer: 0, index: row * 8 + col };
+      const col = clamp(Math.floor((mx - bx) / netLayout.cell), 0, GRID_SIDE - 1);
+      const row = clamp(Math.floor((my - by) / netLayout.cell), 0, GRID_SIDE - 1);
+      return { layer: 0, index: row * GRID_SIDE + col };
     }
 
     const columns = [
@@ -2902,8 +2909,8 @@ kbd {
   function describeNode(node) {
     const res = state.result;
     if (node.layer === 0) {
-      const row = Math.floor(node.index / 8);
-      const col = node.index % 8;
+      const row = Math.floor(node.index / GRID_SIDE);
+      const col = node.index % GRID_SIDE;
       const v = res ? res.x[node.index] : 0;
       return `Input (${row}, ${col}) · pixel ${v.toFixed(2)}`;
     }
@@ -3468,11 +3475,11 @@ kbd {
       label: "7",
       strokes: [
         [
-          { x: 82, y: 86 }, { x: 116, y: 72 }, { x: 160, y: 64 }, { x: 204, y: 64 }, { x: 240, y: 72 },
+          { x: 90, y: 88 }, { x: 125, y: 80 }, { x: 166, y: 76 }, { x: 222, y: 80 }, { x: 242, y: 88 },
         ],
         [
-          { x: 212, y: 76 }, { x: 196, y: 110 }, { x: 172, y: 152 }, { x: 146, y: 198 }, { x: 122, y: 238 },
-          { x: 110, y: 260 },
+          { x: 242, y: 96 }, { x: 230, y: 126 }, { x: 216, y: 168 }, { x: 195, y: 186 }, { x: 150, y: 236 },
+          { x: 128, y: 262 },
         ],
       ],
     },
@@ -3480,11 +3487,11 @@ kbd {
       label: "4",
       strokes: [
         [
-          { x: 192, y: 62 }, { x: 172, y: 94 }, { x: 140, y: 142 }, { x: 106, y: 186 }, { x: 88, y: 206 },
-          { x: 122, y: 204 }, { x: 170, y: 196 }, { x: 218, y: 188 }, { x: 244, y: 184 },
+          { x: 180, y: 72 }, { x: 152, y: 120 }, { x: 126, y: 160 }, { x: 94, y: 180 }, { x: 130, y: 186 },
+          { x: 182, y: 182 }, { x: 258, y: 174 },
         ],
         [
-          { x: 210, y: 68 }, { x: 210, y: 110 }, { x: 208, y: 160 }, { x: 206, y: 210 }, { x: 204, y: 252 },
+          { x: 210, y: 72 }, { x: 210, y: 130 }, { x: 205, y: 188 }, { x: 202, y: 258 },
         ],
       ],
     },
@@ -3539,7 +3546,7 @@ kbd {
     state.currentStroke = null;
     state.drawing = false;
     state.pointerId = null;
-    state.features = new Float64Array(64);
+    state.features = new Float64Array(GRID_CELLS);
     state.result = null;
     trueTag.hidden = true;
     callTag.hidden = true;
@@ -3674,7 +3681,7 @@ kbd {
       state.activeRecordId = null;
       state.source = "drawing";
       state.padMode = "draw";
-      state.features = new Float64Array(64);
+      state.features = new Float64Array(GRID_CELLS);
       state.result = null;
       state.trueLabel = null;
       state.sampleIndex = null;
@@ -3746,7 +3753,7 @@ kbd {
     if (state.strokes.length === 0) {
       state.source = "drawing";
       state.padMode = "draw";
-      state.features = new Float64Array(64);
+      state.features = new Float64Array(GRID_CELLS);
       state.result = null;
       redrawPad();
       updateMiniGrid();

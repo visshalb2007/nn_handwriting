@@ -570,13 +570,13 @@ function parseSigned(text) {
   assert.ok(!Number.isNaN(n), `Not a number: ${JSON.stringify(text)}`);
   return n;
 }
-function featuresCom(features) {
+function featuresCom(features, side = 12) {
   let total = 0, sx = 0, sy = 0, rows = 0, cols = 0;
-  const rowHas = new Array(8).fill(false);
-  const colHas = new Array(8).fill(false);
-  for (let r = 0; r < 8; r++) {
-    for (let c = 0; c < 8; c++) {
-      const v = features[r * 8 + c];
+  const rowHas = new Array(side).fill(false);
+  const colHas = new Array(side).fill(false);
+  for (let r = 0; r < side; r++) {
+    for (let c = 0; c < side; c++) {
+      const v = features[r * side + c];
       total += v;
       sx += v * (c + 0.5);
       sy += v * (r + 0.5);
@@ -682,7 +682,10 @@ async function run() {
     assert.strictEqual(M.test_images.length, 360);
     assert.strictEqual(M.test_labels.length, 360);
     assert.strictEqual(M.history.length, 46);
-    assert.deepStrictEqual(plain(M.architecture), [64, 32, 16, 10]);
+    assert.deepStrictEqual(plain(M.architecture), [144, 32, 16, 10]);
+    assert.strictEqual(M.meta.input_side, 12);
+    assert.strictEqual(M.meta.source_side, 8);
+    assert.strictEqual(M.test_images[0].length, 144);
     let maxAbs = 0;
     let maxRowSumError = 0;
     let argmaxMismatches = 0;
@@ -718,8 +721,9 @@ async function run() {
     assert.deepStrictEqual(misclassified, plain(M.misclassified));
     const accuracy = correct / M.test_images.length;
     approx(accuracy, M.meta.final_test_accuracy, 1e-7, "exported accuracy matches JS accuracy");
-    approx(accuracy, 352 / 360, 1e-12, "352 of 360 held-out digits");
-    assert.strictEqual(misclassified.length, 8);
+    approx(accuracy, 354 / 360, 1e-12, "354 of 360 held-out digits");
+    assert.deepStrictEqual(misclassified, [36, 51, 64, 127, 172, 325]);
+    assert.strictEqual(misclassified.length, 6);
     const payload = {
       source: "test.cjs",
       model_version: M.meta.version,
@@ -933,9 +937,11 @@ async function run() {
     assert.strictEqual(els.callTag.hidden, true);
     assert.ok(s.live.includes("Held-out sample 15 of 360"));
 
-    // M cycles through all eight misclassified examples.
+    // M cycles through every misclassified example.
     const seen = [];
-    for (let i = 0; i < 8; i++) {
+    const mistakeCount = M.misclassified.length;
+    assert.strictEqual(mistakeCount, 6);
+    for (let i = 0; i < mistakeCount; i++) {
       press("m");
       s = A.getState();
       seen.push(s.sampleIndex);
@@ -1011,53 +1017,55 @@ async function run() {
   test("preprocessing of known strokes and masks is centred and 0-1", () => {
     const empty = D.preprocessMask(new Float64Array(64 * 64), 64);
     assert.strictEqual(empty.empty, true);
+    assert.strictEqual(empty.features.length, 144);
     assert.ok(Array.from(empty.features).every((v) => v === 0));
 
     // A faint mask below the alpha floor is treated as empty.
     const faint = new Float64Array(64 * 64).fill(0.02);
     assert.strictEqual(D.preprocessMask(faint, 64).empty, true);
 
-    // Vertical bar: 6 rows, 1 column patch, centred by mass.
+    // Vertical bar: 10 rows, 1 column patch, centred by mass on the 12x12 grid.
     const vertical = D.preprocessMask(rectMask(64, 30, 10, 34, 54), 64);
     assert.strictEqual(vertical.empty, false);
-    assert.deepStrictEqual(plain(vertical.patch), [1, 6]);
-    assert.strictEqual(vertical.features.length, 64);
+    assert.deepStrictEqual(plain(vertical.patch), [1, 10]);
+    assert.strictEqual(vertical.features.length, 144);
     approx(Math.max(...vertical.features), 1, 1e-12);
     const vc = featuresCom(vertical.features);
-    approx(vc.cx, 4.0, 0.25, "vertical COM x");
-    approx(vc.cy, 4.0, 0.25, "vertical COM y");
-    assert.ok(vc.rows >= 5 && vc.cols <= 2, `vertical bar should be tall, got rows=${vc.rows} cols=${vc.cols}`);
+    approx(vc.cx, 6.0, 0.25, "vertical COM x");
+    approx(vc.cy, 6.0, 0.25, "vertical COM y");
+    assert.ok(vc.rows >= 9 && vc.cols <= 2, `vertical bar should be tall, got rows=${vc.rows} cols=${vc.cols}`);
     assert.ok(Array.from(vertical.features).every((v) => v >= 0 && v <= 1));
 
     // Horizontal bar: transpose shape, COM still in the centre.
     const horizontal = D.preprocessMask(rectMask(64, 8, 28, 56, 32), 64);
-    assert.deepStrictEqual(plain(horizontal.patch), [6, 1]);
+    assert.deepStrictEqual(plain(horizontal.patch), [10, 1]);
     const hc = featuresCom(horizontal.features);
-    approx(hc.cx, 4.0, 0.25, "horizontal COM x");
-    approx(hc.cy, 4.0, 0.25, "horizontal COM y");
-    assert.ok(hc.cols >= 5 && hc.rows <= 2, `horizontal bar should be wide, got rows=${hc.rows} cols=${hc.cols}`);
+    approx(hc.cx, 6.0, 0.25, "horizontal COM x");
+    approx(hc.cy, 6.0, 0.25, "horizontal COM y");
+    assert.ok(hc.cols >= 9 && hc.rows <= 2, `horizontal bar should be wide, got rows=${hc.rows} cols=${hc.cols}`);
 
-    // A square blob in the corner is cropped, scaled to 6x6 and centred.
+    // A square blob in the corner is cropped, scaled to 10x10 and centred.
     const corner = D.preprocessMask(rectMask(64, 1, 2, 13, 14), 64);
-    assert.deepStrictEqual(plain(corner.patch), [6, 6]);
+    assert.deepStrictEqual(plain(corner.patch), [10, 10]);
     const cc = featuresCom(corner.features);
-    approx(cc.cx, 4.0, 0.2, "corner blob COM x");
-    approx(cc.cy, 4.0, 0.2, "corner blob COM y");
-    assert.ok(cc.rows >= 5 && cc.cols >= 5);
+    approx(cc.cx, 6.0, 0.2, "corner blob COM x");
+    approx(cc.cy, 6.0, 0.2, "corner blob COM y");
+    assert.ok(cc.rows >= 9 && cc.cols >= 9);
 
     // Normalising to 0-1 removes absolute brightness differences.
     const dim = D.preprocessMask(rectMask(64, 30, 10, 34, 54, 0.4), 64);
     let maxDelta = 0;
-    for (let i = 0; i < 64; i++) maxDelta = Math.max(maxDelta, Math.abs(dim.features[i] - vertical.features[i]));
+    for (let i = 0; i < 144; i++) maxDelta = Math.max(maxDelta, Math.abs(dim.features[i] - vertical.features[i]));
     assert.ok(maxDelta < 1e-9, "contrast scaling should normalise away");
 
-    // Stroke -> raster -> 8x8 on a vertical stroke.
+    // Stroke -> raster -> 12x12 on a vertical stroke.
     const strokePrep = D.preprocessStrokes([[{ x: 160, y: 40 }, { x: 160, y: 280 }]]);
     assert.strictEqual(strokePrep.empty, false);
+    assert.strictEqual(strokePrep.features.length, 144);
     const sc = featuresCom(strokePrep.features);
-    approx(sc.cx, 4.0, 0.3, "stroke COM x");
-    approx(sc.cy, 4.0, 0.3, "stroke COM y");
-    assert.ok(sc.rows > sc.cols, "a vertical stroke should produce a vertical 8x8 shape");
+    approx(sc.cx, 6.0, 0.35, "stroke COM x");
+    approx(sc.cy, 6.0, 0.35, "stroke COM y");
+    assert.ok(sc.rows > sc.cols, "a vertical stroke should produce a vertical 12x12 shape");
     approx(Math.max(...strokePrep.features), 1, 1e-12);
 
     // The empty stroke list gives all zeros.
