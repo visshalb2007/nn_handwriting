@@ -1560,8 +1560,137 @@ kbd {
 <script>
 (() => {
   "use strict";
+
+  /* ================================================================ model */
+
   const MODEL = /*__MODEL__*/;
-  console.log("Handwritten digits model loaded", MODEL.meta);
+  const WEIGHTS = MODEL.weights;
+  const BIASES = MODEL.biases;
+  const ARCH = MODEL.architecture;
+  const ACTIVE_THRESHOLD = 0.01;
+  const N_INPUT = ARCH[0];
+  const N_H1 = ARCH[1];
+  const N_H2 = ARCH[2];
+  const N_OUT = ARCH[3];
+
+  /* ============================================================== helpers */
+
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const pad3 = (n) => String(n).padStart(3, "0");
+  const minus = "\u2212";
+
+  function formatProb(p) {
+    return p >= 0.001 ? (p * 100).toFixed(1) + "%" : "<0.1%";
+  }
+  function formatConfidence(p) {
+    return (p * 100).toFixed(2) + "%";
+  }
+  function formatPercent(p, digits = 1) {
+    return (p * 100).toFixed(digits) + "%";
+  }
+  function formatSigned(v, digits = 4) {
+    const sign = v < 0 ? minus : "+";
+    return sign + Math.abs(v).toFixed(digits);
+  }
+  function formatDelta(v, digits = 4) {
+    if (v === null || v === undefined) return "\u0394 \u2014";
+    return "\u0394 " + formatSigned(v, digits);
+  }
+
+  /* ====================================================== inference engine */
+
+  function denseVec(x, W, b) {
+    const nIn = x.length;
+    const nOut = b.length;
+    const out = new Float64Array(nOut);
+    for (let j = 0; j < nOut; j++) {
+      let sum = b[j];
+      for (let i = 0; i < nIn; i++) sum += x[i] * W[i][j];
+      out[j] = sum;
+    }
+    return out;
+  }
+
+  function reluVec(z) {
+    const out = new Float64Array(z.length);
+    for (let i = 0; i < z.length; i++) out[i] = z[i] > 0 ? z[i] : 0;
+    return out;
+  }
+
+  function softmaxVec(z) {
+    let max = -Infinity;
+    for (let i = 0; i < z.length; i++) if (z[i] > max) max = z[i];
+    const out = new Float64Array(z.length);
+    let sum = 0;
+    for (let i = 0; i < z.length; i++) {
+      const e = Math.exp(z[i] - max);
+      out[i] = e;
+      sum += e;
+    }
+    for (let i = 0; i < z.length; i++) out[i] /= sum;
+    return out;
+  }
+
+  function argmax(values) {
+    let best = 0;
+    for (let i = 1; i < values.length; i++) if (values[i] > values[best]) best = i;
+    return best;
+  }
+
+  function countActive(activations) {
+    let n = 0;
+    for (let i = 0; i < activations.length; i++) {
+      if (activations[i] > ACTIVE_THRESHOLD) n++;
+    }
+    return n;
+  }
+
+  /**
+   * Run one 64-dimensional input through 64 -> 32 ReLU -> 16 ReLU -> 10 softmax.
+   * Everything is float64, matching the NumPy export.
+   */
+  function forward(x64) {
+    if (!x64 || x64.length !== N_INPUT) throw new Error("forward expects 64 inputs");
+    const x = Float64Array.from(x64);
+    const z1 = denseVec(x, WEIGHTS.W1, BIASES.b1);
+    const a1 = reluVec(z1);
+    const z2 = denseVec(a1, WEIGHTS.W2, BIASES.b2);
+    const a2 = reluVec(z2);
+    const z3 = denseVec(a2, WEIGHTS.W3, BIASES.b3);
+    const probs = softmaxVec(z3);
+    const pred = argmax(probs);
+    return {
+      x,
+      z1, a1, z2, a2, z3, probs,
+      active: { h1: countActive(a1), h2: countActive(a2) },
+      pred,
+      confidence: probs[pred],
+    };
+  }
+
+  /** Compare the JS engine against the Python probabilities stored in the model. */
+  function selfCheckEngine() {
+    let maxDiff = 0;
+    let argmaxMismatches = 0;
+    const expected = MODEL.test_probabilities;
+    for (let i = 0; i < MODEL.test_images.length; i++) {
+      const res = forward(MODEL.test_images[i]);
+      for (let c = 0; c < N_OUT; c++) {
+        maxDiff = Math.max(maxDiff, Math.abs(res.probs[c] - expected[i][c]));
+      }
+      if (argmax(expected[i]) !== res.pred) argmaxMismatches++;
+    }
+    return { samples: MODEL.test_images.length, maxAbsDiff: maxDiff, argmaxMismatches };
+  }
+
+  const engineCheck = selfCheckEngine();
+  console.log(
+    `Handwritten digits model loaded: ${ARCH.join(" -> ")} | JS vs Python max |dp| = ${engineCheck.maxAbsDiff.toExponential(2)} over ${engineCheck.samples} test digits`
+  );
+
+  globalThis.__DIGITS__ = { MODEL, forward, selfCheckEngine, formatProb, formatConfidence };
 })();
 </script>
 </body>
