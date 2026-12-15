@@ -294,14 +294,14 @@ this repository are deterministic for the digits pipeline and seeded for the PyT
 # core (no browser needed)
 pip install -r requirements-dev.txt
 node test.cjs                 # 6 passed; writes pred.json
-pytest -q test_train.py       # 21 passed with PyTorch + EMNIST cache; 3 skip cleanly otherwise
+pytest -q test_train.py       # 21 passed with PyTorch + EMNIST cache
 
 # browser (real rendering / pointer / UI)
 pip install -r requirements-browser.txt
 playwright install chromium
 pytest -q test_browser.py     # 16 passed
 # or everything:
-pytest -q                     # 37 passed when Chromium + EMNIST cache are present
+pytest -q                     # 37 passed with Chromium + PyTorch + EMNIST cache
 ```
 
 - **`node test.cjs`** checks registry/config/pack consistency; JS vs Python reference

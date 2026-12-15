@@ -202,12 +202,14 @@ pytest -q                        # 37 passed with Chromium + PyTorch + EMNIST ca
   (1440 px) and uppercase/mixed mobile (360 px); Lighthouse 13.8.0 mobile accessibility
   **100 / 100**; requestAnimationFrame measured **59.7 fps** over 1.5 s on digits and mixed at
   1440 × 1010 with particles active.
-- **Clean checkout:** `node test.cjs` and `test_browser.py` run without downloaded EMNIST
-  data; on a bare `requirements-dev.txt` install three `test_train.py` checks skip cleanly
-  (one needs `data/emnist/cache` from `python emnist_data.py`, two import
-  `train_alphabets` which needs PyTorch from `requirements-train.txt`). With both installed,
-  all 21 pass. No test suite covers Firefox or Safari rendering; browser tests are
-  Chromium-only.
+- **Clean checkout:** a fresh clone of the release commit (no downloaded EMNIST `data/`,
+  with PyTorch available globally) gave `node test.cjs` 6 passed, `pytest -q test_train.py`
+  **20 passed, 1 skipped** (the EMNIST cache check), and `pytest -q test_browser.py`
+  **16 passed**. On a bare `requirements-dev.txt` install three `test_train.py` checks skip
+  cleanly: the cache check plus two tests importing `train_alphabets` (needs PyTorch from
+  `requirements-train.txt`). After `pip install -r requirements-train.txt` and
+  `python emnist_data.py`, all 21 pass. No test suite covers Firefox or Safari rendering;
+  browser tests are Chromium-only.
 
 ## Release assets
 
