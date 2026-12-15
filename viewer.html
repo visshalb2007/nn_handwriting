@@ -2896,6 +2896,255 @@ kbd {
     }
   });
 
+  /* ======================================================== training replay */
+
+  const MAX_EPOCH = MODEL.history.length - 1;
+  const epochSliderEl = $("epochSlider");
+  const epochCurrentEl = $("epochCurrent");
+  const epochTotalEl = $("epochTotal");
+  const sliderEndEl = $("sliderEnd");
+  const trainLossStatEl = $("trainLossStat");
+  const trainAccStatEl = $("trainAccStat");
+  const testAccStatEl = $("testAccStat");
+  const lossValueEl = $("lossValue");
+  const accBadgeEl = $("accBadge");
+  const replayBtnEl = $("replayBtn");
+  const replayLabelEl = $("replayLabel");
+  const replayGlyphEl = $("replayGlyph");
+  const weightSparkEl = $("weightSpark");
+  const lossSparkEl = $("lossSpark");
+  const weightSparkCtx = weightSparkEl.getContext("2d");
+  const lossSparkCtx = lossSparkEl.getContext("2d");
+
+  let replaying = false;
+  let replayAccum = 0;
+
+  function drawSparkline(canvas, ctx, values, epoch, opts) {
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(120, Math.round(rect.width) || 220);
+    const h = Math.max(48, Math.round(rect.height) || 74);
+    const dpr = Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2);
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const n = values.length;
+    const padL = 5, padR = 8, padT = 10, padB = 9;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const xAt = (i) => padL + (n > 1 ? (i / (n - 1)) * plotW : 0);
+
+    let lo, hi;
+    if (opts.zeroFloor) {
+      lo = 0;
+      hi = Math.max(1e-6, ...values) * 1.06;
+    } else {
+      lo = Math.min(...values);
+      hi = Math.max(...values);
+      const span = Math.max(hi - lo, 0.02);
+      const pad = span * 0.16;
+      lo -= pad;
+      hi += pad;
+    }
+    const yAt = (v) => padT + (1 - (v - lo) / (hi - lo)) * plotH;
+
+    // Hairline guides.
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#1b1b1a";
+    for (const frac of [0, 0.5, 1]) {
+      const y = Math.round(padT + frac * plotH) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(w - padR, y);
+      ctx.stroke();
+    }
+    if (!opts.zeroFloor && lo < 0 && hi > 0) {
+      const yz = Math.round(yAt(0)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = "#3a3a35";
+      ctx.beginPath();
+      ctx.moveTo(padL, yz);
+      ctx.lineTo(w - padR, yz);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Whole trajectory, dimmed.
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#3a3a35";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = xAt(i);
+      const y = yAt(values[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Progress up to the selected epoch.
+    const e = clamp(epoch, 0, n - 1);
+    if (e > 0) {
+      const gradient = ctx.createLinearGradient(0, padT, 0, h - padB);
+      gradient.addColorStop(0, rgba(opts.rgb, 0.20));
+      gradient.addColorStop(1, rgba(opts.rgb, 0.0));
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.moveTo(xAt(0), h - padB);
+      for (let i = 0; i <= e; i++) ctx.lineTo(xAt(i), yAt(values[i]));
+      ctx.lineTo(xAt(e), h - padB);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = rgba(opts.rgb, 0.98);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i <= e; i++) {
+        const x = xAt(i);
+        const y = yAt(values[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    // Moving marker at the selected epoch.
+    const mx = xAt(e);
+    const my = yAt(values[e]);
+    ctx.beginPath();
+    ctx.arc(mx, my, 6.2, 0, TAU);
+    ctx.fillStyle = rgba(opts.rgb, 0.22);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(mx, my, 3.3, 0, TAU);
+    ctx.fillStyle = rgba(opts.rgb, 1);
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = "#f2efe8";
+    ctx.stroke();
+  }
+
+  function weightSeries(h, d) {
+    return MODEL.history.map((entry) => entry.W3[h][d]);
+  }
+
+  function updateWeightSparkline() {
+    if (!weightSparkCtx) return;
+    const sel = HEATMAP.selected;
+    const epoch = HEATMAP.epoch;
+    const values = weightSeries(sel.h, sel.d);
+    const current = values[epoch];
+    const rgb = current >= 0 ? POS_RGB : NEG_RGB;
+    drawSparkline(weightSparkEl, weightSparkCtx, values, epoch, { rgb, zeroFloor: false });
+    const delta = epoch > 0 ? current - values[epoch - 1] : null;
+    weightSparkEl.setAttribute(
+      "aria-label",
+      `Trajectory of weight H2[${sel.h}] to digit ${sel.d} across epochs 0 to ${MAX_EPOCH}. At epoch ${epoch} it is ${formatSigned(current, 4)}${delta === null ? "" : `, a change of ${formatSigned(delta, 4)} from epoch ${epoch - 1}`}.`
+    );
+  }
+
+  function updateLossSparkline() {
+    if (!lossSparkCtx) return;
+    const epoch = HEATMAP.epoch;
+    const values = MODEL.history.map((entry) => entry.train_loss);
+    const entry = MODEL.history[epoch];
+    drawSparkline(lossSparkEl, lossSparkCtx, values, epoch, { rgb: POS_RGB, zeroFloor: true });
+    lossValueEl.textContent = entry.train_loss.toFixed(4);
+    accBadgeEl.textContent = `${formatPercent(entry.test_acc, 1)} TEST`;
+    lossSparkEl.setAttribute(
+      "aria-label",
+      `Training loss curve over ${MAX_EPOCH} epochs. At epoch ${epoch} the loss is ${entry.train_loss.toFixed(4)}, training accuracy is ${formatPercent(entry.train_acc, 1)}, and held-out test accuracy is ${formatPercent(entry.test_acc, 1)}.`
+    );
+  }
+
+  function redrawSparklines() {
+    if (typeof updateWeightSparkline === "function") updateWeightSparkline();
+    if (typeof updateLossSparkline === "function") updateLossSparkline();
+  }
+
+  function setEpoch(value) {
+    const epoch = clamp(Math.round(Number(value) || 0), 0, MAX_EPOCH);
+    HEATMAP.epoch = epoch;
+    const entry = MODEL.history[epoch];
+    const pct = MAX_EPOCH > 0 ? (epoch / MAX_EPOCH) * 100 : 100;
+    epochSliderEl.value = String(epoch);
+    epochSliderEl.style.setProperty("--fill", pct.toFixed(2) + "%");
+    epochSliderEl.setAttribute(
+      "aria-valuetext",
+      `Epoch ${epoch} of ${MAX_EPOCH}. Train loss ${entry.train_loss.toFixed(4)}, held-out accuracy ${formatPercent(entry.test_acc, 1)}.`
+    );
+    epochCurrentEl.textContent = String(epoch);
+    trainLossStatEl.textContent = entry.train_loss.toFixed(4);
+    trainAccStatEl.textContent = formatPercent(entry.train_acc, 1);
+    testAccStatEl.textContent = formatPercent(entry.test_acc, 1);
+    renderHeatmap(epoch);
+    updateWeightReadout();
+    updateLossSparkline();
+  }
+
+  function updateReplayButton() {
+    replayBtnEl.setAttribute("aria-pressed", replaying ? "true" : "false");
+    replayBtnEl.classList.toggle("is-active", replaying);
+    replayLabelEl.textContent = replaying ? "Pause" : "Replay";
+    replayGlyphEl.textContent = replaying ? "\u275A\u275A" : "\u25B7";
+    replayBtnEl.title = replaying ? "Pause the training replay (Space)" : "Play the training replay from epoch 0 (Space)";
+  }
+
+  function setReplayState(playing) {
+    const next = !!playing;
+    if (next === replaying) return;
+    replaying = next;
+    if (replaying) {
+      if (HEATMAP.epoch >= MAX_EPOCH) setEpoch(0);
+      replayAccum = 0;
+      ensureTick();
+    }
+    updateReplayButton();
+  }
+
+  function toggleReplay() {
+    setReplayState(!replaying);
+  }
+
+  function advanceReplayFrame(dt) {
+    if (!replaying) return false;
+    replayAccum += dt;
+    const step = reducedMotion ? 0.32 : 0.13;
+    while (replaying && replayAccum >= step) {
+      replayAccum -= step;
+      if (HEATMAP.epoch >= MAX_EPOCH) {
+        setReplayState(false);
+        break;
+      }
+      setEpoch(HEATMAP.epoch + 1);
+      if (HEATMAP.epoch >= MAX_EPOCH) {
+        setReplayState(false);
+        break;
+      }
+    }
+    return replaying;
+  }
+
+  function initReplay() {
+    epochSliderEl.min = "0";
+    epochSliderEl.max = String(MAX_EPOCH);
+    epochTotalEl.textContent = String(MAX_EPOCH);
+    sliderEndEl.textContent = `${MAX_EPOCH} · final`;
+    updateReplayButton();
+    setEpoch(MAX_EPOCH);
+  }
+
+  epochSliderEl.addEventListener("input", () => {
+    if (replaying) setReplayState(false);
+    setEpoch(Number(epochSliderEl.value));
+  });
+  replayBtnEl.addEventListener("click", toggleReplay);
+
   function runDrawPrediction(commit) {
     const pre = preprocessStrokes(state.strokes);
     state.features = pre.features;
@@ -3044,18 +3293,18 @@ kbd {
     netObserver.observe(netCanvas);
   }
   if (typeof window !== "undefined" && window.addEventListener) {
-    window.addEventListener("resize", () => { resizePad(); resizeNetwork(); });
+    window.addEventListener("resize", () => { resizePad(); resizeNetwork(); redrawSparklines(); });
   }
   if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
-    document.fonts.ready.then(() => { resizePad(); buildStaticCache(); refreshNetwork(); });
+    document.fonts.ready.then(() => { resizePad(); buildStaticCache(); refreshNetwork(); redrawSparklines(); });
   }
 
   // Boot: empty pad for now; held-out sample loading arrives in Stage 13.
   resizePad();
   resizeNetwork();
   buildHeatmap();
-  renderHeatmap(HEATMAP.epoch);
   selectHeatCell(HEATMAP.selected.h, HEATMAP.selected.d, { focus: false });
+  initReplay();
   resetPadState();
   updatePadChrome();
 
