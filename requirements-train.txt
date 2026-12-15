@@ -1,0 +1,5 @@
+-r requirements.txt
+# PyTorch is only needed to retrain the EMNIST alphabet models.
+# CPU wheels work; on Windows/Linux with CUDA install the matching CUDA build.
+torch==2.13.0
+requests==2.32.5

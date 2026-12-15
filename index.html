@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handwritten digits · character playground</title>
+<meta name="description" content="Draw a digit or letter and watch a real neural network classify it live. Interactive forward pass, replayable checkpoints, weight inspection and held-out evaluation for digits and EMNIST letters.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050505">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/fonts.css">
+<link rel="stylesheet" href="app/styles.css">
+<link rel="stylesheet" href="app/extended.css">
+</head>
+<body data-group="digits" data-mode="digits">
+<a class="skip-link" href="#workbench">Skip to the demo</a>
+<div class="app" id="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <h1 id="pageTitle">Handwritten <em id="titleAccent">digits</em></h1>
+      </div>
+      <p class="brand-meta">
+        <span class="sr-only" id="brandSr">Neural network: 144 to 32 to 16 to 10</span>
+        <span class="pulse" aria-hidden="true"></span>
+        <span aria-hidden="true">NEURAL NETWORK</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-arch" aria-hidden="true" id="brandArch">144 → 32 → 16 → 10</span>
+      </p>
+    </div>
+
+    <nav class="top-actions" aria-label="Demo controls">
+      <button class="btn" id="mistakeBtn" type="button" title="Show the next misclassified held-out sample (M)">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.3 14.1 13H1.9L8 2.3Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 6.3v3.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.3" r="0.8" fill="currentColor"/></svg>
+        <span>View a mistake</span>
+      </button>
+      <button class="btn" id="nextBtn" type="button" title="Load the next held-out sample from the active explorer filter (N)">
+        <span>Next sample</span><span aria-hidden="true">→</span>
+      </button>
+      <button class="btn btn-primary" id="demoBtn" type="button" aria-pressed="false" title="Animate pre-recorded stroke paths for this mode">
+        <span class="glyph" id="demoGlyph" aria-hidden="true">▷</span><span id="demoLabel">Play demo</span>
+      </button>
+      <button class="btn" id="fsBtn" type="button" aria-pressed="false" title="Toggle full screen (F)">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span id="fsLabel">Full screen</span>
+      </button>
+    </nav>
+
+    <div class="mode-rail" id="modeRail">
+      <div class="mode-controls">
+        <div class="mode-switch" id="modeSwitch" role="tablist" aria-label="Recognition mode" style="--mode-index: 0">
+          <span class="mode-thumb" aria-hidden="true"></span>
+          <button class="mode-tab is-active" id="groupDigits" type="button" role="tab" data-group="digits" aria-selected="true"><span class="mode-name">Digits</span><span class="mode-range">0–9</span></button>
+          <button class="mode-tab" id="groupAlphabet" type="button" role="tab" data-group="alphabet" aria-selected="false"><span class="mode-name">Alphabets</span><span class="mode-range">A–Z</span></button>
+        </div>
+        <div class="case-wrap" id="caseWrap" aria-hidden="true">
+          <span class="micro-label case-label">Case</span>
+          <div class="case-switch" id="caseSwitch" role="tablist" aria-label="Alphabet case">
+            <button class="case-tab" type="button" role="tab" data-mode="upper" aria-selected="false" tabindex="-1">Uppercase <span>A–Z</span></button>
+            <button class="case-tab" type="button" role="tab" data-mode="lower" aria-selected="false" tabindex="-1">Lowercase <span>a–z</span></button>
+            <button class="case-tab" type="button" role="tab" data-mode="mixed" aria-selected="false" tabindex="-1">Mixed case <span>A–Z + a–z</span></button>
+          </div>
+        </div>
+      </div>
+      <p class="mode-subtitle" id="modeSubtitle">Draw a digit · 10 output classes · 12 × 12 input</p>
+      <button class="btn btn-small reuse-btn" id="reuseBtn" type="button" hidden title="Run the previous drawing through the newly selected model">Reuse drawing</button>
+      <span class="model-status is-loading" id="modelStatus" aria-live="polite"><span class="status-dot" aria-hidden="true"></span><span id="modelStatusText">Loading model</span></span>
+    </div>
+  </header>
+
+  <main class="shell" id="workbench">
+
+    <section class="workbench" aria-label="Interactive character recognizer">
+
+      <div class="workbench-main">
+
+        <section class="zone zone-input" aria-labelledby="inputTitle">
+          <header class="zone-head">
+            <h2 class="zone-title" id="inputTitle"><span class="zone-index">01</span> Input</h2>
+            <span class="zone-meta" id="padMode">Waiting for ink</span>
+          </header>
+
+          <div class="pad-area">
+            <div class="pad-frame" id="padFrame">
+              <span class="corner tl" aria-hidden="true"></span>
+              <span class="corner tr" aria-hidden="true"></span>
+              <span class="corner bl" aria-hidden="true"></span>
+              <span class="corner br" aria-hidden="true"></span>
+              <canvas id="padCanvas" width="560" height="560" tabindex="0" role="img" aria-label="Drawing pad. Draw a digit from zero to nine with a mouse, pen or finger."></canvas>
+              <div class="pad-empty" id="padEmpty">
+                <strong id="padEmptyTitle">Draw a digit</strong>
+                <span id="padEmptyHint">or press N for a sample</span>
+              </div>
+              <div class="pad-tag" id="trueTag" hidden>true: <strong id="trueTagValue">3</strong></div>
+              <div class="pad-tag is-call" id="callTag" hidden>called <strong id="callTagValue">2</strong></div>
+            </div>
+          </div>
+
+          <div class="pad-controls">
+            <button class="btn btn-small" id="undoBtn" type="button" title="Undo the last stroke (Ctrl+Z)" disabled>
+              <span class="glyph" aria-hidden="true">↶</span><span>Undo</span>
+            </button>
+            <button class="btn btn-small" id="clearBtn" type="button" title="Clear the pad and save your drawing to My Tests (C)">
+              <span>Clear</span><span class="glyph" aria-hidden="true">↺</span>
+            </button>
+            <span class="hint">Press <kbd>C</kbd></span>
+          </div>
+
+          <div class="input-strip">
+            <div class="mini-grid" id="miniGrid" data-side="12" aria-hidden="true"></div>
+            <div class="input-strip-copy">
+              <span class="micro-label" id="inputModeLabel">12 × 12 input</span>
+              <span class="input-strip-note" id="inputNote">144 pixels · normalized 0–1</span>
+            </div>
+            <span class="micro-value" id="inkMeta">sample 014 / 360</span>
+          </div>
+        </section>
+
+        <section class="zone zone-network" aria-labelledby="networkTitle">
+          <header class="zone-head">
+            <h2 class="zone-title" id="networkTitle"><span class="zone-index">02</span> Forward pass</h2>
+            <div class="network-tools">
+              <p class="active-line" id="activeLine">0 / 32 active · 0 / 16 active</p>
+              <div class="seg-control" id="networkViewSwitch" role="tablist" aria-label="Network visualization mode">
+                <button class="seg-btn is-active" type="button" role="tab" data-view="focused" aria-selected="true">Focused</button>
+                <button class="seg-btn" type="button" role="tab" data-view="full" aria-selected="false">Full network</button>
+              </div>
+            </div>
+          </header>
+
+          <div class="diagram-wrap" id="diagramWrap">
+            <div class="diagram-scroll" id="diagramScroll" tabindex="0" aria-label="Network diagram. On small screens, scroll horizontally to see all layers.">
+              <canvas id="networkCanvas" role="img" aria-label="Network diagram"></canvas>
+            </div>
+            <span class="scroll-hint" id="scrollHint" aria-hidden="true">scroll →</span>
+            <div class="network-zoom" id="networkZoom" hidden>
+              <button type="button" id="zoomOutBtn" aria-label="Zoom out" title="Zoom out">−</button>
+              <span id="zoomLabel" aria-live="off">100%</span>
+              <button type="button" id="zoomInBtn" aria-label="Zoom in" title="Zoom in">+</button>
+              <button type="button" id="zoomResetBtn" aria-label="Fit network to view" title="Fit network to view">Fit</button>
+            </div>
+            <div class="neuron-inspector" id="neuronInspector" hidden aria-live="polite"></div>
+          </div>
+
+          <div class="diagram-foot">
+            <div class="legend" aria-label="Edge colour legend">
+              <span class="legend-item"><span class="legend-swatch pos" aria-hidden="true">+</span> positive weight</span>
+              <span class="legend-item"><span class="legend-swatch neg" aria-hidden="true">−</span> negative weight</span>
+            </div>
+            <p class="hover-readout" id="hoverReadout">Hover a neuron to inspect it</p>
+          </div>
+          <p class="diagram-caption" id="diagramCaption">Loading model…</p>
+        </section>
+
+        <section class="zone zone-output" aria-labelledby="outputTitle">
+          <header class="zone-head">
+            <h2 class="zone-title" id="outputTitle"><span class="zone-index">03</span> Prediction</h2>
+            <span class="zone-meta" id="predClassMeta">Softmax · 10 classes</span>
+          </header>
+
+          <div class="readout">
+            <div class="digit-wrap"><span class="readout-digit" id="predDigit">–</span></div>
+            <div class="readout-side">
+              <span class="micro-label">Confidence</span>
+              <span class="confidence" id="confValue">—</span>
+              <div class="margin-line" id="marginLine">
+                <span id="marginValue">Top-2 gap —</span>
+                <span class="uncertainty-badge" id="uncertaintyBadge" hidden title="Low confidence or small top-2 margin: softmax confidence is not guaranteed correctness.">Ambiguous</span>
+              </div>
+              <span class="readout-note" id="predNote">Loading model…</span>
+            </div>
+          </div>
+
+          <div class="prob-head">
+            <span class="micro-label" id="probListLabel">Top 5 predictions</span>
+            <span class="micro-value" id="topKMeta">softmax probabilities</span>
+          </div>
+          <div class="prob-list" id="probList" role="list" aria-label="Class probabilities"></div>
+          <div class="view-all-row">
+            <button class="link-btn" id="toggleAllBtn" type="button" aria-expanded="false" aria-controls="probList">
+              <span id="toggleAllLabel">View all 10 classes</span> <span class="chev" aria-hidden="true">▾</span>
+            </button>
+            <span class="micro-note" id="topKNote">Top 5 by probability</span>
+          </div>
+
+          <p class="confusion-hint" id="confusionHint">Softmax confidence is not guaranteed correctness. Watch for visually similar classes and check the top-2 margin.</p>
+          <p class="sr-only" id="livePrediction" aria-live="polite" aria-atomic="true"></p>
+        </section>
+
+      </div>
+
+      <div class="analytics" aria-label="Training analytics">
+
+        <section class="zone zone-replay" aria-labelledby="replayTitle">
+          <header class="zone-head">
+            <h2 class="zone-title zone-title-sm" id="replayTitle">Training replay</h2>
+            <button class="btn btn-small" id="replayBtn" type="button" aria-pressed="false" title="Play or pause the training replay (Space)">
+              <span class="glyph" id="replayGlyph" aria-hidden="true">▷</span><span id="replayLabel">Replay</span>
+            </button>
+          </header>
+
+          <div class="epoch-line">
+            <span class="epoch-label">Epoch</span>
+            <span class="epoch-current" id="epochCurrent">45</span>
+            <span class="epoch-total">/ <span id="epochTotal">45</span></span>
+            <span class="live-ckpt-badge" id="liveCkptBadge" hidden>epoch · live checkpoint</span>
+          </div>
+
+          <div class="slider-wrap">
+            <input type="range" id="epochSlider" min="286" max="315" step="1" value="315" aria-label="Training epoch">
+            <div class="slider-ends"><span>0 · init</span><span id="sliderEnd">45 · final</span></div>
+          </div>
+
+          <div class="replay-stats replay-stats-4">
+            <div class="stat"><span class="micro-label">Train loss</span><span class="stat-value" id="trainLossStat">—</span></div>
+            <div class="stat"><span class="micro-label">Train acc</span><span class="stat-value" id="trainAccStat">—</span></div>
+            <div class="stat"><span class="micro-label" id="evalLossLabel">Test loss</span><span class="stat-value" id="evalLossStat">—</span></div>
+            <div class="stat"><span class="micro-label" id="evalAccLabel">Test acc</span><span class="stat-value is-amber" id="evalAccStat">—</span></div>
+          </div>
+
+          <div class="replay-tool-row">
+            <div class="speed-control" id="speedControl" role="group" aria-label="Replay speed">
+              <span class="micro-label">Speed</span>
+              <button class="speed-btn" type="button" data-speed="0.5" aria-pressed="false">0.5×</button>
+              <button class="speed-btn is-active" type="button" data-speed="1" aria-pressed="true">1×</button>
+              <button class="speed-btn" type="button" data-speed="2" aria-pressed="false">2×</button>
+            </div>
+            <p class="micro-note replay-note" id="replayNote">Live inference uses the final exported weights.</p>
+          </div>
+        </section>
+
+        <section class="zone zone-heatmap" aria-labelledby="heatmapTitle">
+          <header class="zone-head">
+            <h2 class="zone-title zone-title-sm" id="heatmapTitle">Weight heatmap <span class="zone-title-aux" id="heatmapTitleAux">W3 · 16 × 10</span></h2>
+            <div class="heat-legend" aria-label="Heatmap legend">
+              <span class="heat-legend-item"><span class="heat-swatch neg" aria-hidden="true">−</span> negative</span>
+              <span class="heat-legend-item"><span class="heat-swatch pos" aria-hidden="true">+</span> positive</span>
+            </div>
+          </header>
+          <div class="heatmap-layer-row">
+            <div class="seg-control" id="heatmapLayerSwitch" role="tablist" aria-label="Weight layer">
+              <button class="seg-btn" type="button" role="tab" data-layer="0" aria-selected="false">W1</button>
+              <button class="seg-btn" type="button" role="tab" data-layer="1" aria-selected="false">W2</button>
+              <button class="seg-btn is-active" type="button" role="tab" data-layer="2" aria-selected="true">W3</button>
+            </div>
+            <span class="micro-value" id="heatDims">16 → 10</span>
+            <div class="heat-zoom" aria-label="Heatmap cell size">
+              <button type="button" id="heatZoomOut" aria-label="Smaller heatmap cells" title="Smaller cells">−</button>
+              <button type="button" id="heatZoomIn" aria-label="Larger heatmap cells" title="Larger cells">+</button>
+            </div>
+          </div>
+          <div class="heatmap-scroll" id="heatmapScroll" tabindex="0" aria-label="Scrollable weight matrix heatmap. Use arrow keys to move the selected cell.">
+            <canvas id="heatmapCanvas" role="img" aria-label="Weight heatmap"></canvas>
+          </div>
+          <p class="micro-note heat-note" id="heatNote">Loading…</p>
+        </section>
+
+        <section class="zone zone-weight" aria-labelledby="weightTitle">
+          <header class="zone-head">
+            <h2 class="zone-title zone-title-sm" id="weightTitle">Weight trajectory</h2>
+            <span class="zone-meta" id="weightEpochMeta">Epoch — / —</span>
+          </header>
+          <div class="weight-readout">
+            <div class="weight-name" id="weightName">—</div>
+            <div class="weight-values">
+              <span class="weight-current" id="weightValue">—</span>
+              <span class="weight-delta" id="weightDelta">Δ —</span>
+              <span class="weight-bias" id="weightBias">bias —</span>
+            </div>
+          </div>
+          <div class="spark-wrap"><canvas id="weightSpark" role="img" aria-label="Selected weight trajectory across epochs."></canvas></div>
+          <div class="spark-ends"><span>epoch 0</span><span id="weightEpochEnd">45</span></div>
+        </section>
+
+        <section class="zone zone-loss" aria-labelledby="lossTitle">
+          <header class="zone-head">
+            <h2 class="zone-title zone-title-sm" id="lossTitle">Loss curve</h2>
+            <span class="acc-badge" id="accBadge">—</span>
+          </header>
+          <div class="loss-readout">
+            <span class="micro-label">Cross-entropy · train</span>
+            <span class="loss-current" id="lossValue">—</span>
+          </div>
+          <div class="spark-wrap"><canvas id="lossSpark" role="img" aria-label="Training and validation loss curves."></canvas></div>
+          <div class="spark-ends">
+            <span>epoch 0</span>
+            <span class="spark-legend"><i class="spark-dot"></i>train <i class="spark-dot is-eval"></i><span id="lossSparkLegendEval">val</span></span>
+          </div>
+        </section>
+
+      </div>
+    </section>
+
+    <section class="my-tests" aria-labelledby="myTestsTitle">
+      <div class="my-tests-head">
+        <div class="my-tests-title"><h2 id="myTestsTitle">My tests</h2><span class="micro-count" id="myTestsCount">0 / 6</span></div>
+        <p class="my-tests-hint">Draw a glyph, then press Clear to keep it here. Saved in memory per mode; nothing leaves this tab.</p>
+      </div>
+      <div class="tests-strip" id="testsStrip" role="group" aria-label="Saved drawings for the active mode" tabindex="0"></div>
+    </section>
+
+    <section class="section-panel analysis-panel" id="analysisSection" aria-labelledby="analysisTitle">
+      <header class="section-head">
+        <div>
+          <span class="micro-label">Model analysis</span>
+          <h2 id="analysisTitle">Bias, activations, loss <em>&amp;</em> accuracy</h2>
+        </div>
+        <div class="section-head-side">
+          <button class="btn btn-small" id="analysisToggleBtn" type="button" aria-expanded="true" aria-controls="analysisBody">Collapse</button>
+        </div>
+      </header>
+      <div class="analysis-grid" id="analysisBody">
+        <article class="analysis-card">
+          <div class="analysis-card-head"><h3>Bias trajectory</h3><span class="micro-value" id="biasTargetLabel">—</span></div>
+          <div class="analysis-readout"><span class="bias-big" id="biasCurrent">—</span><span id="biasDelta">—</span></div>
+          <canvas id="biasSpark" role="img" aria-label="Bias trajectory of the selected target neuron."></canvas>
+          <p class="micro-note" id="biasNote">Selected target neuron bias across epochs.</p>
+        </article>
+        <article class="analysis-card">
+          <div class="analysis-card-head">
+            <h3>Activation distribution</h3>
+            <div class="seg-control" id="actLayerSwitch" role="tablist" aria-label="Activation layer">
+              <button class="seg-btn is-active" type="button" role="tab" data-act-layer="1" aria-selected="true">H1</button>
+              <button class="seg-btn" type="button" role="tab" data-act-layer="2" aria-selected="false">H2</button>
+              <button class="seg-btn" type="button" role="tab" data-act-layer="3" aria-selected="false">Out</button>
+            </div>
+          </div>
+          <div class="analysis-readout"><span id="actLayerStats">—</span></div>
+          <canvas id="activationChart" role="img" aria-label="Activation distribution for the current input."></canvas>
+          <p class="micro-note" id="actNote">Current-input activations at the selected epoch.</p>
+        </article>
+        <article class="analysis-card">
+          <div class="analysis-card-head"><h3>Loss curves</h3><span class="micro-value" id="lossCurveLegend">train · val</span></div>
+          <div class="analysis-readout"><span class="is-amber" id="curveLossTrain">—</span><span class="is-blue" id="curveLossEval">—</span></div>
+          <canvas id="lossCurveCanvas" role="img" aria-label="Training and validation loss curves across all epochs."></canvas>
+          <p class="micro-note">Cross-entropy per epoch; vertical marker = selected epoch.</p>
+        </article>
+        <article class="analysis-card">
+          <div class="analysis-card-head"><h3>Accuracy curves</h3><span class="micro-value" id="accCurveLegend">train · val</span></div>
+          <div class="analysis-readout"><span class="is-amber" id="curveAccTrain">—</span><span class="is-blue" id="curveAccEval">—</span></div>
+          <canvas id="accCurveCanvas" role="img" aria-label="Training and validation accuracy curves across all epochs."></canvas>
+          <p class="micro-note">Accuracy per epoch; vertical marker = selected epoch.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section-panel evaluation-panel" id="evaluationSection" aria-labelledby="evaluationTitle">
+      <header class="section-head">
+        <div>
+          <span class="micro-label">Held-out evaluation &amp; mistake explorer</span>
+          <h2 id="evaluationTitle">Model evaluation <em>&amp;</em> sample explorer</h2>
+          <p class="section-sub" id="evaluationSub">Loading evaluation…</p>
+        </div>
+        <div class="section-head-side">
+          <span class="dataset-pill" id="evaluationSplitPill">TEST</span>
+        </div>
+      </header>
+
+      <div class="metric-strip" id="metricStrip"></div>
+
+      <div class="eval-body">
+        <div class="eval-grid">
+          <div class="eval-card eval-confusion-card">
+            <div class="eval-card-head">
+              <h3>Confusion matrix</h3>
+              <div class="eval-legend" aria-label="Confusion matrix legend">
+                <span class="cm-swatch zero"></span><span>0</span>
+                <span class="cm-swatch correct"></span><span>correct</span>
+                <span class="cm-swatch error"></span><span>confusion</span>
+              </div>
+            </div>
+            <div class="cm-scroll" id="confusionScroll" tabindex="0" role="group" aria-label="Scrollable confusion matrix. Use arrow keys or shift and mouse wheel to scroll; click a cell to filter the sample explorer.">
+              <canvas id="confusionCanvas" role="img" aria-label="Confusion matrix"></canvas>
+            </div>
+            <p class="micro-note" id="cmNote">Rows = true label · columns = predicted label · click a cell to explore the held-out samples.</p>
+          </div>
+
+          <div class="eval-card eval-class-card">
+            <div class="eval-card-head">
+              <h3>Per-class performance</h3>
+              <span class="micro-value" id="charSelectedLabel">All classes</span>
+            </div>
+            <div class="char-chips" id="classChips" role="group" aria-label="Select a character"></div>
+            <div class="class-detail" id="classDetail"></div>
+            <div class="class-actions">
+              <button class="btn btn-small" id="viewCorrectBtn" type="button" disabled>Correct examples</button>
+              <button class="btn btn-small" id="viewErrorsBtn" type="button" disabled>Misclassified examples</button>
+            </div>
+          </div>
+
+          <div class="eval-card eval-pairs-card">
+            <div class="eval-card-head">
+              <h3>Frequently confused pairs</h3>
+              <span class="micro-value">true → predicted</span>
+            </div>
+            <ol class="pair-list" id="pairList"></ol>
+            <div class="diagnostics" id="diagnostics"></div>
+          </div>
+        </div>
+
+        <div class="sample-browser" id="sampleBrowser">
+          <div class="sample-head">
+            <div>
+              <h3>Sample explorer</h3>
+              <p class="micro-note" id="sampleSummary">Loading samples…</p>
+            </div>
+            <div class="sample-tools">
+              <div class="filter-chips" id="filterChips" role="group" aria-label="Sample filter">
+                <button class="filter-chip is-active" type="button" data-filter="all" aria-pressed="true">All</button>
+                <button class="filter-chip" type="button" data-filter="correct" aria-pressed="false">Correct</button>
+                <button class="filter-chip" type="button" data-filter="error" aria-pressed="false">Misclassified</button>
+                <button class="filter-chip" type="button" data-filter="low" aria-pressed="false">Low confidence</button>
+                <button class="filter-chip" type="button" data-filter="high_error" aria-pressed="false">High-conf. errors</button>
+              </div>
+              <button class="btn btn-small" id="resetFiltersBtn" type="button" title="Clear character, confusion-cell and filter constraints" disabled>Reset filters</button>
+              <button class="btn btn-small" id="randomSampleBtn" type="button" title="Load a random sample from the active filter">Random</button>
+            </div>
+          </div>
+          <div class="filter-status" id="filterStatus"></div>
+          <div class="sample-grid" id="sampleGrid"></div>
+          <div class="sample-pager" id="samplePager">
+            <button type="button" id="samplePrevBtn">← Prev</button>
+            <span id="samplePageLabel">Page 1 / 1</span>
+            <button type="button" id="sampleNextBtn">Next →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="meta-bar">
+      <p class="meta-score" id="scoreLine"><strong>—</strong> held-out evaluation</p>
+      <p class="meta-credit" id="metaCredit">UCI digits · 8 × 8 → 12 × 12 bicubic · float64</p>
+      <div class="shortcuts" id="shortcuts">
+        <button class="shortcuts-btn" id="shortcutsBtn" type="button" aria-expanded="false" aria-controls="shortcutsPop">Shortcuts <kbd>?</kbd></button>
+        <div class="shortcuts-pop" id="shortcutsPop" role="dialog" aria-label="Keyboard shortcuts">
+          <span class="shortcut-keys"><kbd>C</kbd></span><span class="shortcut-desc">Clear the pad &amp; save to My Tests</span>
+          <span class="shortcut-keys"><kbd>F</kbd></span><span class="shortcut-desc">Full screen</span>
+          <span class="shortcut-keys"><kbd>N</kbd></span><span class="shortcut-desc">Next sample (follows active filter)</span>
+          <span class="shortcut-keys"><kbd>M</kbd></span><span class="shortcut-desc">View a misclassified sample</span>
+          <span class="shortcut-keys"><kbd>Space</kbd></span><span class="shortcut-desc">Play / pause training replay</span>
+          <span class="shortcut-keys"><kbd>←</kbd><kbd>→</kbd></span><span class="shortcut-desc">Scrub training epochs</span>
+          <span class="shortcut-keys"><kbd>Z</kbd></span><span class="shortcut-desc">Undo last stroke (or Ctrl+Z)</span>
+          <span class="shortcut-keys"><kbd>Esc</kbd></span><span class="shortcut-desc">Close help or stop the demo</span>
+          <span class="shortcut-keys"><kbd>?</kbd></span><span class="shortcut-desc">Toggle this shortcut list</span>
+        </div>
+      </div>
+    </footer>
+
+  </main>
+</div>
+<div class="heat-tooltip" id="heatTooltip" hidden></div>
+<div class="cm-tooltip" id="cmTooltip" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app/main.js"></script>
+</body>
+</html>

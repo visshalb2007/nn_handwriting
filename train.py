@@ -1,10 +1,14 @@
-"""Handwritten digits neural network demo.
+"""Handwritten digits model training and export (NumPy, float64).
 
 Pipeline: load sklearn's 8x8 UCI digits, bicubically upsample them to 12x12,
-split, train a small MLP from scratch, export the model, and build the
-standalone offline viewer.
+split, train a small MLP from scratch (144 -> 32 -> 16 -> 10), record metrics
+and full-network checkpoints per epoch, evaluate on the 360 held-out digits,
+and write the unified model pack ``assets/models/digits.json`` plus the registry.
 
-The viewer template is injected with the model and writes Digits.html.
+This preserves the v1.1.0 digits model configuration (init/shuffle seed 0/0,
+45 epochs x 90 mini-batches of 80, four ±1-pixel shifted copies): the exported
+final weights are identical; the pack adds quantized per-epoch checkpoints and
+full evaluation diagnostics for the extended playground.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from scipy.ndimage import shift as nd_shift
 from scipy.ndimage import zoom as nd_zoom
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
+
+import model_utils
 
 SEED = 42
 INIT_SEED = 0
@@ -38,11 +44,13 @@ BETA2 = 0.999
 ADAM_EPS = 1e-8
 AUGMENT_SHIFTS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 WEIGHT_DECIMALS = 7
+CHECKPOINT_MAX_SCALE = 4096
+PACK_VERSION = "2.0.0"
 ROOT = Path(__file__).resolve().parent
-MODEL_PATH = ROOT / "model.json"
-TEMPLATE_PATH = ROOT / "viewer.html"
-DIGITS_PATH = ROOT / "Digits.html"
-FONTS_PATH = ROOT / "vendor" / "fonts.css"
+CONFIG_PATH = ROOT / "configs" / "models.json"
+MODELS_DIR = ROOT / "assets" / "models"
+DIGITS_PACK_PATH = MODELS_DIR / "digits.json"
+DIGITS_CLASSES = [str(d) for d in range(N_CLASSES)]
 
 
 def one_hot(y: np.ndarray, n_classes: int = N_CLASSES) -> np.ndarray:
@@ -346,28 +354,28 @@ def _round_nested(values: np.ndarray, decimals: int) -> list:
 
 
 def _history_entry(
-    epoch: int, params: dict[str, np.ndarray], X_train: np.ndarray, y_train: np.ndarray,
-    X_test: np.ndarray, y_test: np.ndarray, decimals: int | None = None,
+    epoch: int,
+    params: dict[str, np.ndarray],
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_test: np.ndarray,
+    y_test: np.ndarray,
 ) -> dict:
+    """Metrics plus a full float64 parameter snapshot for one epoch."""
     train_loss, train_acc = evaluate(params, X_train, y_train)
     test_loss, test_acc = evaluate(params, X_test, y_test)
-    W3 = (
-        _round_nested(params["W3"], decimals)
-        if decimals is not None
-        else params["W3"].tolist()
-    )
     return {
         "epoch": epoch,
         "train_loss": float(train_loss),
         "train_acc": float(train_acc),
         "test_loss": float(test_loss),
         "test_acc": float(test_acc),
-        "W3": W3,
+        "params": {name: value.copy() for name, value in params.items()},
     }
 
 
 def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], float]:
-    """Train the MLP and return ``(model_payload, rounded_params, seconds)``."""
+    """Train the digit MLP and return ``(model_pack, rounded_params, seconds)``."""
     X_train, X_test, y_train, y_test = load_data()
     X_aug, y_aug = augment_training_data(X_train, y_train)
     assert X_aug.shape[0] == 1437 * 5 == 7185
@@ -416,12 +424,41 @@ def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], floa
     probs_test, _ = forward(rounded_params, X_test_export)
     test_loss, test_acc = evaluate(rounded_params, X_test_export, y_test)
     train_loss, train_acc = evaluate(rounded_params, X_aug, y_aug)
-    predictions = np.argmax(probs_test, axis=1)
-    misclassified = [int(i) for i in np.flatnonzero(predictions != y_test)]
 
-    # The exported history is rounded to the same precision as the parameters.
-    for entry in history:
-        entry["W3"] = _round_nested(np.array(entry["W3"], dtype=np.float64), WEIGHT_DECIMALS)
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["models"]["digits"]
+    classes = [str(d) for d in range(N_CLASSES)]
+    if cfg["classes"] != classes:
+        raise ValueError("digits config classes do not match 0-9")
+
+    eval_metrics = model_utils.compute_classification_metrics(probs_test, y_test, classes)
+    eval_metrics["loss"] = round(float(test_loss), 7)
+    selected = list(range(int(X_test_export.shape[0])))
+    samples, explorer = model_utils.build_samples_and_explorer(
+        X_test_export,
+        y_test,
+        probs_test,
+        classes,
+        selected,
+        float_features=True,
+        features_decimals=7,
+        probs_decimals=8,
+    )
+    explorer["selection"] = {
+        "strategy": "all 360 official held-out test digits",
+        "seed": SEED,
+    }
+
+    # Epoch 0..44 carry int16/base64 full-network checkpoints; the final epoch
+    # (45) uses the top-level 7-decimal weights.
+    all_params = [entry["params"] for entry in history]
+    scale = model_utils.choose_checkpoint_scale(all_params, CHECKPOINT_MAX_SCALE)
+    final_epoch = EPOCHS
+    for i, entry in enumerate(history):
+        if i < final_epoch:
+            entry["params_b64"] = model_utils.encode_checkpoint(entry["params"], scale)
+        else:
+            entry["params_b64"] = None
+        del entry["params"]
         for key in ("train_loss", "train_acc", "test_loss", "test_acc"):
             entry[key] = round(float(entry[key]), 7)
     history[-1] = {
@@ -430,106 +467,124 @@ def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], floa
         "train_acc": round(float(train_acc), 7),
         "test_loss": round(float(test_loss), 7),
         "test_acc": round(float(test_acc), 7),
-        "W3": _round_nested(rounded_params["W3"], WEIGHT_DECIMALS),
+        "params_b64": None,
     }
 
-    model = {
-        "meta": {
-            "title": "Handwritten digits",
-            "version": "1.1.0",
-            "architecture": list(ARCHITECTURE),
-            "dtype": "float64",
-            "source_side": SOURCE_SIDE,
-            "input_side": INPUT_SIDE,
-            "input_features": INPUT_FEATURES,
-            "upsample_order": UPSAMPLE_ORDER,
-            "upsample_factor": INPUT_SIDE / SOURCE_SIDE,
-            "epochs": EPOCHS,
-            "batch_size": BATCH_SIZE,
-            "mini_batches": MINI_BATCHES,
-            "learning_rate": LEARNING_RATE,
-            "beta1": BETA1,
-            "beta2": BETA2,
-            "epsilon": ADAM_EPS,
-            "init_seed": INIT_SEED,
-            "shuffle_seed": SHUFFLE_SEED,
-            "split_seed": SEED,
-            "train_samples": int(X_train.shape[0]),
-            "augmented_train_samples": int(X_aug.shape[0]),
-            "test_samples": int(X_test.shape[0]),
-            "augment_shifts": [list(s) for s in AUGMENT_SHIFTS],
-            "weight_decimals": WEIGHT_DECIMALS,
-            "train_seconds": round(elapsed, 2),
-            "final_train_loss": round(float(train_loss), 7),
-            "final_train_accuracy": round(float(train_acc), 7),
-            "final_test_loss": round(float(test_loss), 7),
-            "final_test_accuracy": round(float(test_acc), 7),
-            "misclassified_count": len(misclassified),
-        },
+    param_count = int(sum(int(np.prod(v.shape)) for v in rounded_params.values()))
+    meta = {
+        "id": "digits",
+        "group": cfg["group"],
+        "version": PACK_VERSION,
+        "mode_label": cfg["mode_label"],
+        "mode_range": cfg["mode_range"],
+        "case": cfg["case"],
+        "case_label": cfg["case_label"],
+        "case_range": cfg["case_range"],
+        "title": cfg["title"],
+        "subtitle": cfg["subtitle"],
         "architecture": list(ARCHITECTURE),
+        "hidden": [ARCHITECTURE[1], ARCHITECTURE[2]],
+        "input_side": INPUT_SIDE,
+        "input_features": INPUT_FEATURES,
+        "source_side": SOURCE_SIDE,
+        "class_count": N_CLASSES,
+        "classes": classes,
+        "class_names": cfg["class_names"],
+        "dataset": cfg["dataset"],
+        "dtype": "float64",
+        "weight_decimals": WEIGHT_DECIMALS,
+        "checkpoint_scale": scale,
+        "checkpoint_encoding": "int16-le-base64",
+        "eval_name": "Test",
+        "eval_metric_key": "test",
+        "final_epoch": final_epoch,
+        "recorded_epochs": EPOCHS,
+        "requested_epochs": EPOCHS,
+        "best_epoch": EPOCHS,
+        "kept_epochs": EPOCHS,
+        "early_stopped_at": None,
+        "batch_size": BATCH_SIZE,
+        "mini_batches": MINI_BATCHES,
+        "optimizer": "adam",
+        "learning_rate": LEARNING_RATE,
+        "beta1": BETA1,
+        "beta2": BETA2,
+        "epsilon": ADAM_EPS,
+        "scheduler": "constant",
+        "init_seed": INIT_SEED,
+        "shuffle_seed": SHUFFLE_SEED,
+        "split_seed": SEED,
+        "train_samples": int(X_train.shape[0]),
+        "augmented_train_samples": int(X_aug.shape[0]),
+        "val_samples": 0,
+        "test_samples": int(X_test.shape[0]),
+        "augment_shifts": [list(s) for s in AUGMENT_SHIFTS],
+        "augmentation": "four ±1-pixel shifts (7,185 augmented training samples)",
+        "upsample_order": UPSAMPLE_ORDER,
+        "upsample_factor": INPUT_SIDE / SOURCE_SIDE,
+        "param_count": param_count,
+        "train_seconds": round(elapsed, 2),
+        "final_train_loss": round(float(train_loss), 7),
+        "final_train_acc": round(float(train_acc), 7),
+        "final_test_loss": round(float(test_loss), 7),
+        "final_test_acc": round(float(test_acc), 7),
+        "test_accuracy": round(float(eval_metrics["accuracy"]), 7),
+        "macro_f1": round(float(eval_metrics["macro_f1"]), 7),
+        "explorer_samples": len(samples),
+        "explorer_misclassified": len(explorer["misclassified_ids"]),
+        "preprocess": {
+            "name": "raster-64 -> bbox -> area-average longest side to 10 px -> centre of mass in 12x12 -> peak-normalize",
+            "raster_size": 64,
+            "target_extent": INPUT_SIDE - 2,
+            "grid_side": INPUT_SIDE,
+            "normalize": "peak-1",
+            "source_side": SOURCE_SIDE,
+            "upsample_order": UPSAMPLE_ORDER,
+        },
+    }
+
+    pack = {
+        "schema": model_utils.PACK_SCHEMA,
+        "id": "digits",
+        "meta": meta,
+        "classes": classes,
         "weights": {
-            name: _round_nested(rounded_params[name], WEIGHT_DECIMALS)
+            name: model_utils.round_nested(rounded_params[name], WEIGHT_DECIMALS)
             for name in ("W1", "W2", "W3")
         },
         "biases": {
-            name: _round_nested(rounded_params[name], WEIGHT_DECIMALS)
+            name: model_utils.round_nested(rounded_params[name], WEIGHT_DECIMALS)
             for name in ("b1", "b2", "b3")
         },
         "history": history,
-        "test_images": _round_nested(X_test_export, WEIGHT_DECIMALS),
-        "test_labels": [int(v) for v in y_test],
-        "misclassified": misclassified,
-        "test_probabilities": [
-            [round(float(v), 12) for v in row] for row in probs_test
-        ],
+        "evaluation": eval_metrics,
+        "samples": samples,
+        "explorer": explorer,
     }
-    return model, rounded_params, elapsed
+    model_utils.attach_checkpoint_probes(pack)
+    return pack, rounded_params, elapsed
 
 
-def export_model(model: dict, path: Path = MODEL_PATH) -> None:
-    """Write the compact JSON payload used by the viewer and the Node tests."""
-    text = json.dumps(model, separators=(",", ":"), ensure_ascii=True)
-    path.write_text(text + "\n", encoding="utf-8", newline="\n")
+def export_model(model: dict, path: Path = DIGITS_PACK_PATH) -> None:
+    """Write the compact digits pack consumed by the playground and tests."""
+    model_utils.write_pack(path, model)
 
 
 def print_training_summary(model: dict, elapsed: float) -> None:
     meta = model["meta"]
-    correct = meta["test_samples"] - len(model["misclassified"])
+    evaluation = model["evaluation"]
+    correct = int(round(evaluation["accuracy"] * evaluation["samples"]))
+    mis_ids = model["explorer"]["misclassified_ids"]
     print()
     print(f"Training finished in {elapsed:.2f}s")
-    print(f"Final train loss: {meta['final_train_loss']:.4f}  accuracy: {meta['final_train_accuracy'] * 100:.2f}%")
+    print(f"Final train loss: {meta['final_train_loss']:.4f}  accuracy: {meta['final_train_acc'] * 100:.2f}%")
     print(f"Final test loss:  {meta['final_test_loss']:.4f}  (rounded weights, 7 decimals)")
     print(
-        f"Final test accuracy: {meta['final_test_accuracy'] * 100:.2f}% "
-        f"({correct} / {meta['test_samples']} held-out digits)"
+        f"Final test accuracy: {evaluation['accuracy'] * 100:.2f}% "
+        f"({correct} / {evaluation['samples']} held-out digits)  macro F1: {evaluation['macro_f1'] * 100:.2f}%"
     )
-    print(f"Misclassified indices ({len(model['misclassified'])}): {model['misclassified']}")
-    print(f"Wrote {MODEL_PATH.name} ({MODEL_PATH.stat().st_size:,} bytes)")
-
-
-def build_viewer(
-    model: dict | None = None,
-    template_path: Path = TEMPLATE_PATH,
-    output_path: Path = DIGITS_PATH,
-) -> Path:
-    """Inject the model JSON into the viewer template and write Digits.html.
-
-    The result is a single self-contained HTML file with no network requests.
-    """
-    if model is None:
-        model = json.loads(MODEL_PATH.read_text(encoding="utf-8"))
-    template = template_path.read_text(encoding="utf-8")
-    if "/*__MODEL__*/" not in template:
-        raise ValueError(f"{template_path.name} is missing the /*__MODEL__*/ placeholder")
-    if "/*__FONTS__*/" in template:
-        if not FONTS_PATH.exists():
-            raise FileNotFoundError(f"Missing embedded font stylesheet: {FONTS_PATH}")
-        fonts = FONTS_PATH.read_text(encoding="utf-8").strip()
-        template = template.replace("/*__FONTS__*/", fonts)
-    payload = json.dumps(model, separators=(",", ":"), ensure_ascii=True)
-    html = template.replace("/*__MODEL__*/", payload)
-    output_path.write_text(html, encoding="utf-8", newline="\n")
-    return output_path
+    print(f"Misclassified held-out indices ({len(mis_ids)}): {[model['samples'][i]['source_index'] for i in mis_ids]}")
+    print(f"Wrote {DIGITS_PACK_PATH} ({DIGITS_PACK_PATH.stat().st_size:,} bytes)")
 
 
 def print_data_report() -> None:
@@ -578,9 +633,9 @@ def main() -> None:
         help="print the data, forward-pass and gradient reports, then exit",
     )
     parser.add_argument(
-        "--build-only",
+        "--registry",
         action="store_true",
-        help="rebuild Digits.html from the existing model.json without training",
+        help="rebuild assets/models/registry.json from existing model packs, then exit",
     )
     args = parser.parse_args()
 
@@ -593,16 +648,16 @@ def main() -> None:
         print()
         print_check_report()
         return
-    if args.build_only:
-        out = build_viewer()
-        print(f"Built {out.name} ({out.stat().st_size:,} bytes) from {MODEL_PATH.name}")
+    if args.registry:
+        out = model_utils.build_registry(MODELS_DIR, ["digits", "upper", "lower", "mixed"])
+        print(f"Wrote {out} ({out.stat().st_size:,} bytes)")
         return
 
     model, _, elapsed = train_model()
     export_model(model)
     print_training_summary(model, elapsed)
-    out = build_viewer(model)
-    print(f"Built {out.name} ({out.stat().st_size:,} bytes)")
+    out = model_utils.build_registry(MODELS_DIR, ["digits", "upper", "lower", "mixed"])
+    print(f"Wrote {out.relative_to(ROOT)} ({out.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":

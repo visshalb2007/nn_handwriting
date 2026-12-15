@@ -1,0 +1,133 @@
+{
+  "schema": 2,
+  "app": {
+    "title": "Character playground",
+    "version": "2.0.0"
+  },
+  "modes": [
+    {
+      "id": "digits",
+      "file": "digits.json",
+      "group": "digits",
+      "mode_label": "Digits",
+      "mode_range": "0–9",
+      "case": null,
+      "case_label": null,
+      "case_range": null,
+      "title": "Handwritten digits",
+      "subtitle": "Draw a digit",
+      "input_side": 12,
+      "class_count": 10,
+      "architecture": [
+        144,
+        32,
+        16,
+        10
+      ],
+      "dataset": "UCI Optical Recognition of Handwritten Digits via sklearn (8×8 → bicubic 12×12)",
+      "accuracy": 0.9833333,
+      "macro_f1": 0.9832646,
+      "eval_name": "Test",
+      "summary": {
+        "requested_epochs": 45,
+        "recorded_epochs": 45,
+        "best_epoch": 45,
+        "checkpoint_scale": 4096,
+        "kept_epochs": 45
+      }
+    },
+    {
+      "id": "upper",
+      "file": "upper.json",
+      "group": "alphabet",
+      "mode_label": "Alphabets",
+      "mode_range": "A–Z",
+      "case": "upper",
+      "case_label": "Uppercase",
+      "case_range": "A–Z",
+      "title": "Handwritten alphabets",
+      "subtitle": "Draw a letter",
+      "input_side": 20,
+      "class_count": 26,
+      "architecture": [
+        400,
+        96,
+        48,
+        26
+      ],
+      "dataset": "EMNIST ByClass — uppercase subset (labels 10–35 → A–Z), 20×20 area downsample",
+      "accuracy": 0.9554329,
+      "macro_f1": 0.9433947,
+      "eval_name": "Val",
+      "summary": {
+        "requested_epochs": 28,
+        "recorded_epochs": 28,
+        "best_epoch": 28,
+        "checkpoint_scale": 4096,
+        "kept_epochs": 28
+      }
+    },
+    {
+      "id": "lower",
+      "file": "lower.json",
+      "group": "alphabet",
+      "mode_label": "Alphabets",
+      "mode_range": "A–Z",
+      "case": "lower",
+      "case_label": "Lowercase",
+      "case_range": "a–z",
+      "title": "Handwritten alphabets",
+      "subtitle": "Draw a letter",
+      "input_side": 20,
+      "class_count": 26,
+      "architecture": [
+        400,
+        96,
+        48,
+        26
+      ],
+      "dataset": "EMNIST ByClass — lowercase subset (labels 36–61 → a–z), 20×20 area downsample",
+      "accuracy": 0.9212462,
+      "macro_f1": 0.8816532,
+      "eval_name": "Val",
+      "summary": {
+        "requested_epochs": 28,
+        "recorded_epochs": 21,
+        "best_epoch": 21,
+        "checkpoint_scale": 4096,
+        "kept_epochs": 21
+      }
+    },
+    {
+      "id": "mixed",
+      "file": "mixed.json",
+      "group": "alphabet",
+      "mode_label": "Alphabets",
+      "mode_range": "A–Z",
+      "case": "mixed",
+      "case_label": "Mixed case",
+      "case_range": "A–Z and a–z",
+      "title": "Handwritten alphabets",
+      "subtitle": "Draw a letter",
+      "input_side": 20,
+      "class_count": 52,
+      "architecture": [
+        400,
+        128,
+        64,
+        52
+      ],
+      "dataset": "EMNIST ByClass — letters only (labels 10–61 → A–Z, a–z), 20×20 area downsample",
+      "accuracy": 0.8185943,
+      "macro_f1": 0.70947,
+      "eval_name": "Val",
+      "summary": {
+        "requested_epochs": 32,
+        "recorded_epochs": 16,
+        "best_epoch": 16,
+        "checkpoint_scale": 4096,
+        "kept_epochs": 16
+      }
+    }
+  ]
+}

@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 pred.json
+data/
+dist/
+test-results/
+playwright-report/
