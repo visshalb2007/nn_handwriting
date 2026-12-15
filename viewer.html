@@ -1406,7 +1406,7 @@ kbd {
             </div>
             <p class="hover-readout" id="hoverReadout">Hover a neuron to trace its edges</p>
           </div>
-          <p class="diagram-caption">Strongest 28 / 24 / 18 edges per layer by |w × activation| · amber = positive, blue = negative · hover a neuron to trace its edges</p>
+          <p class="diagram-caption">Top 28 / 24 / 18 edges per layer, opacity by |w × activation| · cubic Bézier curves · particles follow the strongest signals</p>
         </section>
 
         <section class="zone zone-output" aria-labelledby="outputTitle">
@@ -2174,9 +2174,591 @@ kbd {
     onPredictionChanged();
   }
 
-  function onPredictionChanged() {
-    /* The network diagram hooks in at Stage 10. */
+  /* ========================================================== network diagram */
+
+  const netCanvas = $("networkCanvas");
+  const netCtx = netCanvas.getContext("2d");
+  const diagramScroll = $("diagramScroll");
+  const hoverReadoutEl = $("hoverReadout");
+  const HOVER_DEFAULT = "Hover a neuron to trace its edges";
+  const POS_RGB = [255, 154, 77];
+  const NEG_RGB = [79, 195, 247];
+  const K_LIVE = [28, 24, 18];
+  const K_BASE = [22, 20, 16];
+  const ZERO_INPUT = new Float64Array(N_INPUT);
+  const ZERO_H1 = new Float64Array(N_H1);
+  const ZERO_H2 = new Float64Array(N_H2);
+  const ZERO_OUT = new Float64Array(N_OUT);
+  const TAU = Math.PI * 2;
+
+  const motionQuery =
+    typeof window !== "undefined" && window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  let reducedMotion = !!(motionQuery && motionQuery.matches);
+
+  let netView = { w: 604, h: 304, dpr: 1 };
+  let netLayout = null;
+  let netCache = null;
+  let netScene = { hasInk: false, edges: [], particles: [] };
+  let hoveredNode = null;
+  let particleTime = 0;
+  let tickHandle = null;
+  let lastTickTs = 0;
+
+  function rgba(rgb, alpha) {
+    return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${clamp(alpha, 0, 1).toFixed(3)})`;
   }
+
+  function computeNetLayout(w, h) {
+    const top = 22;
+    const bottom = 42;
+    const usable = Math.max(120, h - top - bottom);
+    const cy = top + usable / 2;
+    const cell = clamp(w * 0.018, 8.0, 11.8);
+    const block = cell * 8;
+    const xIn = Math.max(block / 2 + 11, w * 0.085);
+    const xH1 = w * 0.385;
+    const xH2 = w * 0.615;
+    const xOut = w * 0.855;
+    const input = [];
+    for (let i = 0; i < N_INPUT; i++) {
+      const r = Math.floor(i / 8);
+      const c = i % 8;
+      input.push({
+        x: xIn - block / 2 + (c + 0.5) * cell,
+        y: cy - block / 2 + (r + 0.5) * cell,
+        r: cell * 0.42,
+      });
+    }
+    const h1 = [];
+    const h1r = 3.0;
+    for (let i = 0; i < N_H1; i++) {
+      h1.push({ x: xH1, y: top + 8 + (i * (usable - 16)) / (N_H1 - 1), r: h1r });
+    }
+    const h2 = [];
+    const h2r = 4.1;
+    for (let i = 0; i < N_H2; i++) {
+      h2.push({ x: xH2, y: top + 10 + (i * (usable - 20)) / (N_H2 - 1), r: h2r });
+    }
+    const out = [];
+    const outR = 8.6;
+    for (let i = 0; i < N_OUT; i++) {
+      out.push({ x: xOut, y: top + 14 + (i * (usable - 28)) / (N_OUT - 1), r: outR });
+    }
+    return {
+      w, h, top, bottom, usable, cy, cell, block, blockX: xIn, blockY: cy,
+      cols: { input: xIn, h1: xH1, h2: xH2, out: xOut },
+      input, h1, h2, out,
+      labels: [
+        { x: xIn, text: "8 × 8 pixels" },
+        { x: xH1, text: "32 ReLU" },
+        { x: xH2, text: "16 ReLU" },
+        { x: xOut, text: "Softmax" },
+      ],
+    };
+  }
+
+  function edgeGeometry(layer, from, to, layout) {
+    const p1 = layer === 0 ? layout.input[from] : layer === 1 ? layout.h1[from] : layout.h2[from];
+    const p2 = layer === 0 ? layout.h1[to] : layer === 1 ? layout.h2[to] : layout.out[to];
+    const startX = layer === 0 ? p1.x + layout.cell * 0.26 : p1.x;
+    const bend = layer === 2 ? 0.5 : 0.46;
+    const dx = p2.x - startX;
+    return {
+      x1: startX, y1: p1.y, x2: p2.x, y2: p2.y,
+      c1x: startX + dx * bend, c1y: p1.y,
+      c2x: p2.x - dx * bend, c2y: p2.y,
+    };
+  }
+
+  function cubicPoint(e, t) {
+    const u = 1 - t;
+    const a = u * u * u;
+    const b = 3 * u * u * t;
+    const c = 3 * u * t * t;
+    const d = t * t * t;
+    return {
+      x: a * e.x1 + b * e.c1x + c * e.c2x + d * e.x2,
+      y: a * e.y1 + b * e.c1y + c * e.c2y + d * e.y2,
+    };
+  }
+
+  function topStaticEdges(layer, limit) {
+    const W = layer === 0 ? WEIGHTS.W1 : layer === 1 ? WEIGHTS.W2 : WEIGHTS.W3;
+    const arr = [];
+    for (let i = 0; i < W.length; i++) {
+      for (let j = 0; j < W[i].length; j++) {
+        arr.push({ layer, from: i, to: j, w: W[i][j], mag: Math.abs(W[i][j]) });
+      }
+    }
+    arr.sort((a, b) => b.mag - a.mag);
+    return arr.slice(0, limit);
+  }
+
+  function buildStaticCache() {
+    if (!netLayout) return;
+    const { w, h, dpr } = netView;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // Faint layer guides.
+    ctx.save();
+    ctx.strokeStyle = "#171716";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1.5, 5]);
+    for (const x of [netLayout.cols.h1, netLayout.cols.h2, netLayout.cols.out]) {
+      ctx.beginPath();
+      ctx.moveTo(x, netLayout.top - 6);
+      ctx.lineTo(x, h - netLayout.bottom + 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Split the baseline above the layer labels.
+    ctx.strokeStyle = "#171716";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(12, h - 31);
+    ctx.lineTo(w - 12, h - 31);
+    ctx.stroke();
+
+    // Static edge layer: top edges by |w|, cached offscreen for every frame.
+    for (let layer = 0; layer < 3; layer++) {
+      const picks = topStaticEdges(layer, K_BASE[layer]);
+      const maxMag = picks.length ? Math.max(picks[0].mag, 1e-9) : 1;
+      ctx.lineCap = "round";
+      for (let k = picks.length - 1; k >= 0; k--) {
+        const pick = picks[k];
+        const g = edgeGeometry(layer, pick.from, pick.to, netLayout);
+        const norm = Math.sqrt(pick.mag / maxMag);
+        ctx.strokeStyle = rgba(pick.w >= 0 ? POS_RGB : NEG_RGB, 0.055 + 0.10 * norm);
+        ctx.lineWidth = 0.6 + 0.55 * norm;
+        ctx.beginPath();
+        ctx.moveTo(g.x1, g.y1);
+        ctx.bezierCurveTo(g.c1x, g.c1y, g.c2x, g.c2y, g.x2, g.y2);
+        ctx.stroke();
+      }
+    }
+
+    // Layer labels.
+    ctx.font = "500 10px 'IBM Plex Mono', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#8a8a85";
+    for (const label of netLayout.labels) ctx.fillText(label.text, label.x, h - 15);
+
+    netCache = { canvas };
+  }
+
+  function buildParticles(edges) {
+    const particles = [];
+    let seed = 20261215;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let layer = 0; layer < 3; layer++) {
+      const pool = edges
+        .filter((e) => e.layer === layer)
+        .sort((a, b) => b.norm - a.norm)
+        .slice(0, 9);
+      pool.forEach((edge, rank) => {
+        const count = rank < 3 ? 2 : 1;
+        for (let c = 0; c < count; c++) {
+          particles.push({
+            edge,
+            offset: (rand() + rank * 0.173 + c * 0.5) % 1,
+            speed: 0.12 + 0.27 * edge.norm,
+            radius: 1.0 + 1.55 * edge.norm,
+            alpha: 0.34 + 0.62 * edge.norm,
+            rgb: edge.w >= 0 ? POS_RGB : NEG_RGB,
+          });
+        }
+      });
+    }
+    return particles;
+  }
+
+  function buildNetworkScene(res, layout) {
+    if (!res) return { hasInk: false, edges: [], particles: [] };
+    const layers = [
+      { W: WEIGHTS.W1, acts: res.x, K: K_LIVE[0] },
+      { W: WEIGHTS.W2, acts: res.a1, K: K_LIVE[1] },
+      { W: WEIGHTS.W3, acts: res.a2, K: K_LIVE[2] },
+    ];
+    const edges = [];
+    for (let layer = 0; layer < 3; layer++) {
+      const spec = layers[layer];
+      const raw = [];
+      for (let i = 0; i < spec.W.length; i++) {
+        const ai = spec.acts[i];
+        if (!(ai > 1e-5)) continue;
+        for (let j = 0; j < spec.W[i].length; j++) {
+          const w = spec.W[i][j];
+          const score = Math.abs(w * ai);
+          if (score > 1e-9) raw.push({ layer, from: i, to: j, w, score });
+        }
+      }
+      raw.sort((a, b) => b.score - a.score);
+      const picks = raw.slice(0, spec.K);
+      const maxScore = picks.length ? Math.max(picks[0].score, 1e-12) : 1;
+      for (const pick of picks) {
+        const norm = Math.sqrt(pick.score / maxScore);
+        edges.push({
+          ...pick,
+          ...edgeGeometry(layer, pick.from, pick.to, layout),
+          norm,
+          alpha: 0.13 + 0.66 * norm,
+          width: 0.62 + 1.5 * norm,
+          rgb: pick.w >= 0 ? POS_RGB : NEG_RGB,
+        });
+      }
+    }
+    edges.sort((a, b) => a.score - b.score);
+    return { hasInk: true, edges, particles: buildParticles(edges) };
+  }
+
+  function drawPixelCells(ctx, x) {
+    const layout = netLayout;
+    const gap = Math.max(1.0, layout.cell * 0.11);
+    const r = Math.max(1.2, layout.cell * 0.16);
+    const x0 = layout.blockX - layout.block / 2;
+    const y0 = layout.blockY - layout.block / 2;
+    for (let i = 0; i < N_INPUT; i++) {
+      const row = Math.floor(i / 8);
+      const col = i % 8;
+      const v = clamp(x[i] || 0, 0, 1);
+      roundRectPath(ctx, x0 + col * layout.cell + gap / 2, y0 + row * layout.cell + gap / 2, layout.cell - gap, layout.cell - gap, r);
+      ctx.fillStyle = v <= 0.015 ? "#111110" : mixRgb([28, 28, 25], [242, 239, 232], clamp(v, 0, 1));
+      ctx.fill();
+    }
+  }
+
+  function edgeTouchesNode(edge, node) {
+    const fromLayer = edge.layer;
+    const toLayer = edge.layer + 1;
+    return (node.layer === fromLayer && node.index === edge.from) || (node.layer === toLayer && node.index === edge.to);
+  }
+
+  function drawLiveEdges(ctx) {
+    for (const edge of netScene.edges) {
+      let alpha = edge.alpha;
+      let width = edge.width;
+      if (hoveredNode) {
+        if (edgeTouchesNode(edge, hoveredNode)) {
+          alpha = Math.min(0.98, alpha * 1.45 + 0.18);
+          width += 0.55;
+        } else {
+          alpha *= 0.16;
+        }
+      }
+      ctx.strokeStyle = rgba(edge.rgb, alpha);
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(edge.x1, edge.y1);
+      ctx.bezierCurveTo(edge.c1x, edge.c1y, edge.c2x, edge.c2y, edge.x2, edge.y2);
+      ctx.stroke();
+    }
+  }
+
+  function drawHiddenNodes(ctx, activations, nodes) {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      const a = clamp(activations[i] || 0, 0, 1);
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r, 0, TAU);
+      ctx.fillStyle = mixRgb([42, 42, 37], [242, 239, 232], Math.pow(a, 0.85));
+      ctx.fill();
+      ctx.strokeStyle = "rgba(5, 5, 5, 0.7)";
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+  }
+
+  function drawOutputNodes(ctx, probs, winner) {
+    const nodes = netLayout.out;
+    for (let d = 0; d < nodes.length; d++) {
+      const node = nodes[d];
+      const p = clamp(probs[d] || 0, 0, 1);
+      const t = Math.pow(p, 0.55);
+      const isWinner = d === winner;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.r, 0, TAU);
+      ctx.fillStyle = mixRgb([29, 25, 21], POS_RGB, t);
+      ctx.fill();
+      ctx.lineWidth = isWinner ? 1.7 : 1;
+      ctx.strokeStyle = isWinner ? "#f2efe8" : rgba(POS_RGB, 0.25 + 0.4 * t);
+      ctx.stroke();
+      ctx.font = `${isWinner ? "600" : "500"} ${isWinner ? 11.5 : 10.5}px 'IBM Plex Mono', Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = t > 0.55 ? "#1b0f06" : isWinner ? "#f2efe8" : "#c9c7c0";
+      ctx.fillText(String(d), node.x, node.y + 0.6);
+    }
+  }
+
+  function drawHoverRing(ctx) {
+    const node = hoveredNode;
+    if (!node) return;
+    ctx.save();
+    ctx.strokeStyle = "#f2efe8";
+    if (node.layer === 0) {
+      const p = netLayout.input[node.index];
+      const half = netLayout.cell * 0.46;
+      ctx.lineWidth = 1.5;
+      roundRectPath(ctx, p.x - half, p.y - half, half * 2, half * 2, 3);
+      ctx.stroke();
+    } else {
+      const list = node.layer === 1 ? netLayout.h1 : node.layer === 2 ? netLayout.h2 : netLayout.out;
+      const p = list[node.index];
+      ctx.lineWidth = node.layer === 1 ? 1.2 : 1.6;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r + (node.layer === 3 ? 4.2 : 3.4), 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawParticles(ctx, timeSec) {
+    if (reducedMotion) return;
+    for (const p of netScene.particles) {
+      const t = (((p.offset + p.speed * timeSec) % 1) + 1) % 1;
+      let alpha = p.alpha;
+      if (hoveredNode && !edgeTouchesNode(p.edge, hoveredNode)) alpha *= 0.2;
+      if (alpha < 0.02) continue;
+      const pos = cubicPoint(p.edge, t);
+      const fade = 0.62 + 0.38 * Math.sin(Math.PI * t);
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, p.radius * 2.5, 0, TAU);
+      ctx.fillStyle = rgba(p.rgb, alpha * 0.16 * fade);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, p.radius, 0, TAU);
+      ctx.fillStyle = rgba(p.rgb, alpha * fade);
+      ctx.fill();
+    }
+  }
+
+  function drawNetworkFrame(timeSec) {
+    if (!netLayout) return;
+    const { w, h, dpr } = netView;
+    const ctx = netCtx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, netCanvas.width, netCanvas.height);
+    if (netCache) ctx.drawImage(netCache.canvas, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    const res = state.result;
+    const x = res ? res.x : ZERO_INPUT;
+    const a1 = res ? res.a1 : ZERO_H1;
+    const a2 = res ? res.a2 : ZERO_H2;
+    const probs = res ? res.probs : ZERO_OUT;
+
+    drawPixelCells(ctx, x);
+    drawLiveEdges(ctx);
+    drawHiddenNodes(ctx, a1, netLayout.h1);
+    drawHiddenNodes(ctx, a2, netLayout.h2);
+    drawOutputNodes(ctx, probs, res ? res.pred : -1);
+    drawHoverRing(ctx);
+    drawParticles(ctx, timeSec);
+  }
+
+  function drawNetworkNow() {
+    if (!netLayout) return;
+    particleTime = nowMs() / 1000;
+    drawNetworkFrame(particleTime);
+  }
+
+  function updateNetworkAria() {
+    const res = state.result;
+    if (res) {
+      netCanvas.setAttribute(
+        "aria-label",
+        `Network diagram: ${res.active.h1} of ${N_H1} first hidden units and ${res.active.h2} of ${N_H2} second hidden units active. Predicted digit ${res.pred} with ${formatConfidence(res.confidence)} confidence. Amber edges are positive weights, blue edges are negative weights.`
+      );
+    } else {
+      netCanvas.setAttribute(
+        "aria-label",
+        `Network diagram with no active input: ${N_H1} first hidden units, ${N_H2} second hidden units and ${N_OUT} softmax outputs. Draw a digit or load a held-out sample.`
+      );
+    }
+  }
+
+  /* Master animation clock: particles, training replay and the demo share it. */
+  function masterTick(ts) {
+    tickHandle = null;
+    if (document.hidden) return;
+    if (!lastTickTs) lastTickTs = ts;
+    const dt = clamp((ts - lastTickTs) / 1000, 0, 0.05);
+    lastTickTs = ts;
+    let busy = false;
+    if (typeof advanceDemoFrame === "function" && advanceDemoFrame(dt, ts)) busy = true;
+    if (typeof advanceReplayFrame === "function" && advanceReplayFrame(dt, ts)) busy = true;
+    if (!reducedMotion && netScene.hasInk && netScene.particles.length > 0) {
+      particleTime = ts / 1000;
+      drawNetworkFrame(particleTime);
+      busy = true;
+    }
+    if (busy && !document.hidden) tickHandle = requestAnimationFrame(masterTick);
+  }
+
+  function ensureTick() {
+    if (tickHandle !== null) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (typeof requestAnimationFrame !== "function") return;
+    lastTickTs = 0;
+    tickHandle = requestAnimationFrame(masterTick);
+  }
+
+  function refreshNetwork() {
+    if (!netLayout) return;
+    netScene = buildNetworkScene(state.result, netLayout);
+    updateNetworkAria();
+    if (hoveredNode) {
+      // A new input may have no signal at the hovered neuron; keep the focus,
+      // the rings and readout are still valid for the layout.
+      updateHoverReadout(false);
+    }
+    if (!reducedMotion && netScene.hasInk && netScene.particles.length > 0) ensureTick();
+    drawNetworkNow();
+  }
+
+  function onPredictionChanged() {
+    refreshNetwork();
+  }
+
+  function resizeNetwork() {
+    const rect = netCanvas.getBoundingClientRect();
+    const cssW = Math.max(240, Math.round(rect.width) || 604);
+    const cssH = Math.max(160, Math.round(rect.height) || 304);
+    const dpr = Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2);
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
+    if (netCanvas.width !== targetW || netCanvas.height !== targetH) {
+      netCanvas.width = targetW;
+      netCanvas.height = targetH;
+    }
+    netView = { w: cssW, h: cssH, dpr };
+    netLayout = computeNetLayout(cssW, cssH);
+    buildStaticCache();
+    refreshNetwork();
+  }
+
+  function findNodeAt(clientX, clientY) {
+    if (!netLayout) return null;
+    const rect = netCanvas.getBoundingClientRect();
+    const rw = rect.width || netView.w;
+    const rh = rect.height || netView.h;
+    const mx = ((clientX - rect.left) * netView.w) / rw;
+    const my = ((clientY - rect.top) * netView.h) / rh;
+
+    const half = netLayout.block / 2;
+    const bx = netLayout.blockX - half;
+    const by = netLayout.blockY - half;
+    if (mx >= bx && mx < bx + netLayout.block && my >= by && my < by + netLayout.block) {
+      const col = clamp(Math.floor((mx - bx) / netLayout.cell), 0, 7);
+      const row = clamp(Math.floor((my - by) / netLayout.cell), 0, 7);
+      return { layer: 0, index: row * 8 + col };
+    }
+
+    const columns = [
+      { layer: 1, nodes: netLayout.h1, x: netLayout.cols.h1, xTol: 8.5, yFactor: 0.75 },
+      { layer: 2, nodes: netLayout.h2, x: netLayout.cols.h2, xTol: 9.5, yFactor: 0.62 },
+      { layer: 3, nodes: netLayout.out, x: netLayout.cols.out, xTol: 13.5, yFactor: 0.5 },
+    ];
+    for (const column of columns) {
+      if (Math.abs(mx - column.x) > column.xTol) continue;
+      const spacing = Math.abs(column.nodes[1].y - column.nodes[0].y);
+      const tolY = Math.max(column.nodes[0].r + 3.6, spacing * column.yFactor);
+      let best = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < column.nodes.length; i++) {
+        const d = Math.abs(my - column.nodes[i].y);
+        if (d < bestDist) { bestDist = d; best = i; }
+      }
+      if (best >= 0 && bestDist <= tolY) return { layer: column.layer, index: best };
+    }
+    return null;
+  }
+
+  function sameNode(a, b) {
+    if (!a || !b) return a === b;
+    return a.layer === b.layer && a.index === b.index;
+  }
+
+  function describeNode(node) {
+    const res = state.result;
+    if (node.layer === 0) {
+      const row = Math.floor(node.index / 8);
+      const col = node.index % 8;
+      const v = res ? res.x[node.index] : 0;
+      return `Input (${row}, ${col}) · pixel ${v.toFixed(2)}`;
+    }
+    if (node.layer === 1 || node.layer === 2) {
+      const arr = node.layer === 1 ? (res ? res.a1 : ZERO_H1) : (res ? res.a2 : ZERO_H2);
+      return `H${node.layer}[${node.index}] · ReLU · activation ${(arr[node.index] || 0).toFixed(3)}`;
+    }
+    const p = res ? res.probs[node.index] : 0;
+    return `Output ${node.index} · softmax ${formatProb(p)}`;
+  }
+
+  function updateHoverReadout(live) {
+    if (hoveredNode) {
+      hoverReadoutEl.textContent = describeNode(hoveredNode);
+      hoverReadoutEl.classList.add("is-live");
+    } else {
+      hoverReadoutEl.textContent = HOVER_DEFAULT;
+      hoverReadoutEl.classList.remove("is-live");
+    }
+  }
+
+  netCanvas.addEventListener("pointermove", (e) => {
+    const hit = findNodeAt(e.clientX, e.clientY);
+    const changed = !sameNode(hit, hoveredNode);
+    hoveredNode = hit;
+    netCanvas.style.cursor = hit ? "pointer" : "default";
+    if (changed || hit) {
+      updateHoverReadout(true);
+      drawNetworkNow();
+    }
+  });
+  netCanvas.addEventListener("pointerleave", () => {
+    if (!hoveredNode) return;
+    hoveredNode = null;
+    netCanvas.style.cursor = "default";
+    updateHoverReadout(false);
+    drawNetworkNow();
+  });
+
+  if (motionQuery) {
+    const onMotionChange = (ev) => {
+      reducedMotion = !!ev.matches;
+      if (!reducedMotion && tickHandle === null) ensureTick();
+      drawNetworkNow();
+    };
+    if (motionQuery.addEventListener) motionQuery.addEventListener("change", onMotionChange);
+    else if (motionQuery.addListener) motionQuery.addListener(onMotionChange);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (tickHandle !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(tickHandle);
+        tickHandle = null;
+      }
+    } else {
+      lastTickTs = 0;
+      drawNetworkNow();
+      ensureTick();
+    }
+  });
 
   function runDrawPrediction(commit) {
     const pre = preprocessStrokes(state.strokes);
@@ -2322,22 +2904,26 @@ kbd {
   if (typeof ResizeObserver !== "undefined") {
     const padObserver = new ResizeObserver(() => resizePad());
     padObserver.observe(padFrame);
+    const netObserver = new ResizeObserver(() => resizeNetwork());
+    netObserver.observe(netCanvas);
   }
   if (typeof window !== "undefined" && window.addEventListener) {
-    window.addEventListener("resize", resizePad);
+    window.addEventListener("resize", () => { resizePad(); resizeNetwork(); });
   }
   if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
-    document.fonts.ready.then(() => { resizePad(); });
+    document.fonts.ready.then(() => { resizePad(); buildStaticCache(); refreshNetwork(); });
   }
 
-  // Stage 8 boot: start with an empty pad; sample loading arrives in Stage 13.
+  // Boot: empty pad for now; held-out sample loading arrives in Stage 13.
   resizePad();
+  resizeNetwork();
   resetPadState();
   updatePadChrome();
 
   globalThis.__DIGITS__ = {
     MODEL, forward, selfCheckEngine, formatProb, formatConfidence,
     preprocessMask, preprocessStrokes, rasterizeStrokes,
+    app: { state, loadSample: null, setEpoch: null },
   };
 })();
 </script>
