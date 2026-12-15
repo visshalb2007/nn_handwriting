@@ -3,7 +3,7 @@
 Pipeline: load and split the UCI digits dataset, train a small MLP from scratch,
 export the model, and build the standalone offline viewer.
 
-Stage 4: train with shift augmentation, record history and export model.json.
+Stage 5: inject the exported model into viewer.html and write Digits.html.
 """
 
 from __future__ import annotations
@@ -32,7 +32,10 @@ BETA2 = 0.999
 ADAM_EPS = 1e-8
 AUGMENT_SHIFTS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 WEIGHT_DECIMALS = 7
-MODEL_PATH = Path(__file__).with_name("model.json")
+ROOT = Path(__file__).resolve().parent
+MODEL_PATH = ROOT / "model.json"
+TEMPLATE_PATH = ROOT / "viewer.html"
+DIGITS_PATH = ROOT / "Digits.html"
 
 
 def one_hot(y: np.ndarray, n_classes: int = N_CLASSES) -> np.ndarray:
@@ -467,6 +470,26 @@ def print_training_summary(model: dict, elapsed: float) -> None:
     print(f"Wrote {MODEL_PATH.name} ({MODEL_PATH.stat().st_size:,} bytes)")
 
 
+def build_viewer(
+    model: dict | None = None,
+    template_path: Path = TEMPLATE_PATH,
+    output_path: Path = DIGITS_PATH,
+) -> Path:
+    """Inject the model JSON into the viewer template and write Digits.html.
+
+    The result is a single self-contained HTML file with no network requests.
+    """
+    if model is None:
+        model = json.loads(MODEL_PATH.read_text(encoding="utf-8"))
+    template = template_path.read_text(encoding="utf-8")
+    if "/*__MODEL__*/" not in template:
+        raise ValueError(f"{template_path.name} is missing the /*__MODEL__*/ placeholder")
+    payload = json.dumps(model, separators=(",", ":"), ensure_ascii=True)
+    html = template.replace("/*__MODEL__*/", payload)
+    output_path.write_text(html, encoding="utf-8", newline="\n")
+    return output_path
+
+
 def print_data_report() -> None:
     X_train, X_test, y_train, y_test = load_data()
     print("Dataset: UCI Optical Recognition of Handwritten Digits (8x8, 17 levels)")
@@ -498,20 +521,45 @@ def print_forward_report() -> None:
 
 
 def main() -> None:
-    import sys
+    import argparse
 
-    if "--check" in sys.argv:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="run the gradient check and tiny overfit check, then exit",
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="print the data, forward-pass and gradient reports, then exit",
+    )
+    parser.add_argument(
+        "--build-only",
+        action="store_true",
+        help="rebuild Digits.html from the existing model.json without training",
+    )
+    args = parser.parse_args()
+
+    if args.check:
         raise SystemExit(0 if print_check_report() else 1)
-    if "--report" in sys.argv:
+    if args.report:
         print_data_report()
         print()
         print_forward_report()
         print()
         print_check_report()
         return
+    if args.build_only:
+        out = build_viewer()
+        print(f"Built {out.name} ({out.stat().st_size:,} bytes) from {MODEL_PATH.name}")
+        return
+
     model, _, elapsed = train_model()
     export_model(model)
     print_training_summary(model, elapsed)
+    out = build_viewer(model)
+    print(f"Built {out.name} ({out.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":
