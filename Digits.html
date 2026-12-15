@@ -1690,12 +1690,550 @@ kbd {
     return { samples: MODEL.test_images.length, maxAbsDiff: maxDiff, argmaxMismatches };
   }
 
+  /* ========================================================= preprocessing */
+
+  const PAD_SPACE = 320;
+  const PAD_STROKE_WIDTH = 20;
+  const RASTER_SIZE = 64;
+  const TARGET_EXTENT = 6;
+  const ALPHA_FLOOR = 0.04;
+  const PAD_DPR_CAP = 2;
+
+  /**
+   * Exact area-average downsample of a cropped region of a square mask.
+   * Source pixel (ix, iy) covers the unit square [ix, ix+1) x [iy, iy+1).
+   */
+  function areaAverageCrop(mask, size, x0, y0, width, height, outW, outH) {
+    const out = new Float64Array(outW * outH);
+    const cellW = width / outW;
+    const cellH = height / outH;
+    for (let oy = 0; oy < outH; oy++) {
+      const sy0 = y0 + oy * cellH;
+      const sy1 = sy0 + cellH;
+      const iy0 = Math.floor(sy0);
+      const iy1 = Math.ceil(sy1);
+      for (let ox = 0; ox < outW; ox++) {
+        const sx0 = x0 + ox * cellW;
+        const sx1 = sx0 + cellW;
+        const ix0 = Math.floor(sx0);
+        const ix1 = Math.ceil(sx1);
+        let sum = 0;
+        for (let iy = iy0; iy < iy1; iy++) {
+          if (iy < 0 || iy >= size) continue;
+          const wy = Math.min(iy + 1, sy1) - Math.max(iy, sy0);
+          if (wy <= 0) continue;
+          for (let ix = ix0; ix < ix1; ix++) {
+            if (ix < 0 || ix >= size) continue;
+            const wx = Math.min(ix + 1, sx1) - Math.max(ix, sx0);
+            if (wx > 0) sum += mask[iy * size + ix] * wx * wy;
+          }
+        }
+        out[oy * outW + ox] = sum / (cellW * cellH);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Turn a square ink mask into the 8x8 input vector:
+   *   1. crop to the ink bounding box
+   *   2. scale the longest side to 6 pixels with area averaging
+   *   3. center the patch by its centre of mass with a sub-pixel deposit
+   *   4. normalise the peak to 1
+   */
+  function preprocessMask(mask, size) {
+    const S = size || Math.round(Math.sqrt(mask.length));
+    const empty = {
+      features: new Float64Array(64),
+      empty: true,
+      bbox: null,
+      patch: [0, 0],
+      com: [4, 4],
+      shift: [0, 0],
+    };
+    if (!mask || mask.length !== S * S || S < 1) return empty;
+
+    let minX = S, minY = S, maxX = -1, maxY = -1;
+    for (let y = 0; y < S; y++) {
+      const row = y * S;
+      for (let x = 0; x < S; x++) {
+        if (mask[row + x] > ALPHA_FLOOR) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return empty;
+
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const longest = Math.max(bw, bh);
+    const pw = clamp(Math.round((bw * TARGET_EXTENT) / longest), 1, TARGET_EXTENT);
+    const ph = clamp(Math.round((bh * TARGET_EXTENT) / longest), 1, TARGET_EXTENT);
+    const patch = areaAverageCrop(mask, S, minX, minY, bw, bh, pw, ph);
+
+    let total = 0, sumX = 0, sumY = 0;
+    for (let py = 0; py < ph; py++) {
+      for (let px = 0; px < pw; px++) {
+        const v = patch[py * pw + px];
+        total += v;
+        sumX += v * (px + 0.5);
+        sumY += v * (py + 0.5);
+      }
+    }
+    if (total <= 0) return empty;
+
+    const comX = sumX / total;
+    const comY = sumY / total;
+    // Cell (i, j) covers [i, i+1) x [j, j+1); the grid centre is (4, 4).
+    const shiftX = 4.0 - comX;
+    const shiftY = 4.0 - comY;
+    const out = new Float64Array(64);
+    for (let py = 0; py < ph; py++) {
+      for (let px = 0; px < pw; px++) {
+        const v = patch[py * pw + px];
+        if (v <= 0) continue;
+        const tx = px + shiftX;
+        const ty = py + shiftY;
+        const ix = Math.floor(tx);
+        const iy = Math.floor(ty);
+        const fx = tx - ix;
+        const fy = ty - iy;
+        const deposits = [
+          [ix, iy, (1 - fx) * (1 - fy)],
+          [ix + 1, iy, fx * (1 - fy)],
+          [ix, iy + 1, (1 - fx) * fy],
+          [ix + 1, iy + 1, fx * fy],
+        ];
+        for (const [cx, cy, weight] of deposits) {
+          if (cx >= 0 && cx < 8 && cy >= 0 && cy < 8) out[cy * 8 + cx] += v * weight;
+        }
+      }
+    }
+    let maxV = 0;
+    for (let i = 0; i < 64; i++) if (out[i] > maxV) maxV = out[i];
+    if (maxV > 0) {
+      for (let i = 0; i < 64; i++) out[i] = clamp(out[i] / maxV, 0, 1);
+    }
+    return {
+      features: out,
+      empty: maxV <= 0,
+      bbox: { minX, minY, maxX, maxY },
+      patch: [pw, ph],
+      com: [comX, comY],
+      shift: [shiftX, shiftY],
+    };
+  }
+
+  const strokeRaster = document.createElement("canvas");
+  const strokeRasterCtx = strokeRaster.getContext("2d", { willReadFrequently: true });
+
+  /** Draw strokes (in 320-space) as white ink on a black size x size raster. */
+  function rasterizeStrokes(strokes, size = RASTER_SIZE) {
+    strokeRaster.width = size;
+    strokeRaster.height = size;
+    const ctx = strokeRasterCtx;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = "#fff";
+    ctx.fillStyle = "#fff";
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    const k = size / PAD_SPACE;
+    ctx.lineWidth = PAD_STROKE_WIDTH * k;
+    for (const stroke of strokes) {
+      if (!stroke || stroke.length === 0) continue;
+      if (stroke.length === 1) {
+        ctx.beginPath();
+        ctx.arc(stroke[0].x * k, stroke[0].y * k, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.moveTo(stroke[0].x * k, stroke[0].y * k);
+      for (let i = 1; i < stroke.length; i++) ctx.lineTo(stroke[i].x * k, stroke[i].y * k);
+      ctx.stroke();
+    }
+    const image = ctx.getImageData(0, 0, size, size);
+    const mask = new Float64Array(size * size);
+    if (image && image.data) {
+      for (let i = 0; i < size * size; i++) mask[i] = image.data[i * 4] / 255;
+    }
+    return mask;
+  }
+
+  function preprocessStrokes(strokes) {
+    return preprocessMask(rasterizeStrokes(strokes, RASTER_SIZE), RASTER_SIZE);
+  }
+
+  /* ============================================================ drawing pad */
+
+  function mixRgb(a, b, t) {
+    const k = clamp(t, 0, 1);
+    return `rgb(${Math.round(a[0] + (b[0] - a[0]) * k)},${Math.round(a[1] + (b[1] - a[1]) * k)},${Math.round(a[2] + (b[2] - a[2]) * k)})`;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+
+  function drawStrokesOnContext(ctx, strokes, scaleX, scaleY, color, lineWidthLogical, glow) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lineWidthLogical * ((Math.abs(scaleX) + Math.abs(scaleY)) / 2);
+    if (glow) {
+      ctx.shadowColor = "rgba(255, 154, 77, 0.30)";
+      ctx.shadowBlur = 10 * Math.abs(scaleX);
+    }
+    for (const stroke of strokes) {
+      if (!stroke || stroke.length === 0) continue;
+      if (stroke.length === 1) {
+        ctx.beginPath();
+        ctx.arc(stroke[0].x * scaleX, stroke[0].y * scaleY, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.moveTo(stroke[0].x * scaleX, stroke[0].y * scaleY);
+      for (let i = 1; i < stroke.length; i++) ctx.lineTo(stroke[i].x * scaleX, stroke[i].y * scaleY);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Render an 8x8 feature vector as rounded pixel tiles (used for held-out samples). */
+  function drawFeatureBlock(ctx, features, width, height) {
+    const cell = (Math.min(width, height) * 0.86) / 8;
+    const gap = cell * 0.1;
+    const span = cell * 8;
+    const x0 = (width - span) / 2;
+    const y0 = (height - span) / 2;
+    const base = [10, 10, 9];
+    const ink = [242, 239, 232];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const v = clamp(features[r * 8 + c], 0, 1);
+        roundRectPath(ctx, x0 + c * cell + gap / 2, y0 + r * cell + gap / 2, cell - gap, cell - gap, cell * 0.17);
+        ctx.fillStyle = v <= 0.015 ? "#0e0e0d" : mixRgb(base, ink, 0.14 + v * 0.86);
+        ctx.fill();
+      }
+    }
+  }
+
+  const state = {
+    source: "blank",       // blank | drawing | test | mistake | mine | demo
+    padMode: "blank",      // blank | draw | sample
+    strokes: [],
+    currentStroke: null,
+    drawing: false,
+    pointerId: null,
+    lastLiveAt: 0,
+    sampleFeatures: null,
+    samples: [],           // full-resolution sample snapshots for thumbnails
+    features: new Float64Array(64),
+    result: null,
+    activeRecordId: null,
+    testCursor: 0,
+    mistakeCursor: -1,
+    myTests: [],
+    nextRecordId: 1,
+  };
+
+  const padCanvas = $("padCanvas");
+  const padFrame = $("padFrame");
+  const padCtx = padCanvas.getContext("2d");
+  const padEmpty = $("padEmpty");
+  const miniGrid = $("miniGrid");
+  const undoBtn = $("undoBtn");
+  const clearBtn = $("clearBtn");
+  const padModeEl = $("padMode");
+  const inputNoteEl = $("inputNote");
+  const inkMetaEl = $("inkMeta");
+  const trueTag = $("trueTag");
+  const trueTagValue = $("trueTagValue");
+  const callTag = $("callTag");
+  const callTagValue = $("callTagValue");
+  let padView = { w: 278, h: 278, dpr: 1 };
+
+  const miniCells = [];
+  for (let i = 0; i < 64; i++) {
+    const cell = document.createElement("span");
+    cell.className = "mini-cell";
+    miniGrid.appendChild(cell);
+    miniCells.push(cell);
+  }
+
+  function nowMs() {
+    return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+  }
+
+  function resizePad() {
+    const rect = padFrame.getBoundingClientRect();
+    const cssW = Math.max(1, Math.round(rect.width) || 278);
+    const cssH = Math.max(1, Math.round(rect.height) || cssW);
+    const dpr = Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, PAD_DPR_CAP);
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
+    if (padCanvas.width !== targetW || padCanvas.height !== targetH) {
+      padCanvas.width = targetW;
+      padCanvas.height = targetH;
+    }
+    padView = { w: cssW, h: cssH, dpr };
+    redrawPad();
+  }
+
+  function redrawPad() {
+    const W = padCanvas.width;
+    const H = padCanvas.height;
+    if (!W || !H) return;
+    const ctx = padCtx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (state.padMode === "sample" && state.sampleFeatures) {
+      drawFeatureBlock(ctx, state.sampleFeatures, W, H);
+      return;
+    }
+    if (state.padMode === "draw" && state.strokes.length > 0) {
+      drawStrokesOnContext(ctx, state.strokes, W / PAD_SPACE, H / PAD_SPACE, "#f2efe8", PAD_STROKE_WIDTH, true);
+    }
+  }
+
+  function updateMiniGrid() {
+    for (let i = 0; i < 64; i++) {
+      const v = clamp(state.features[i] || 0, 0, 1);
+      miniCells[i].style.backgroundColor = v <= 0.004 ? "#141413" : mixRgb([20, 20, 19], [242, 239, 232], v);
+    }
+  }
+
+  function sourceLabel() {
+    if (state.source === "drawing") return "Your drawing";
+    if (state.source === "test") return "Held-out sample";
+    if (state.source === "mistake") return "Misstep";
+    if (state.source === "mine") return "My tests";
+    if (state.source === "demo") return "Live demo";
+    return "Waiting for ink";
+  }
+
+  function updatePadChrome() {
+    padEmpty.hidden = state.padMode !== "blank";
+    padFrame.classList.toggle("is-sample", state.padMode === "sample");
+    padModeEl.textContent = sourceLabel();
+    undoBtn.disabled = !(state.padMode === "draw" && state.strokes.length > 0);
+    if (state.source === "drawing") inkMetaEl.textContent = "drawn · 320 px space";
+    else if (state.source === "blank") inkMetaEl.textContent = "no input yet";
+    if (state.source !== "drawing" && state.source !== "blank") inputNoteEl.textContent = "64 pixels · normalized 0–1";
+  }
+
+  function resetPadState() {
+    state.source = "blank";
+    state.padMode = "blank";
+    state.strokes = [];
+    state.currentStroke = null;
+    state.drawing = false;
+    state.pointerId = null;
+    state.sampleFeatures = null;
+    state.samples = [];
+    state.activeRecordId = null;
+    state.features = new Float64Array(64);
+    state.result = null;
+    trueTag.hidden = true;
+    callTag.hidden = true;
+    padCanvas.setAttribute?.("aria-label", "Drawing pad. Draw a digit from zero to nine with a mouse, pen or finger.");
+    updatePadChrome();
+    updateMiniGrid();
+    updatePredictionUI();
+    redrawPad();
+  }
+
+  function padPointFromEvent(e) {
+    const rect = padCanvas.getBoundingClientRect();
+    const w = rect.width || padView.w || 278;
+    const h = rect.height || padView.h || w;
+    return {
+      x: clamp(((e.clientX - rect.left) * PAD_SPACE) / w, 0, PAD_SPACE),
+      y: clamp(((e.clientY - rect.top) * PAD_SPACE) / h, 0, PAD_SPACE),
+    };
+  }
+
+  function updatePredictionUI() {
+    /* Prediction readout is wired in Stage 9. */
+  }
+
+  function runDrawPrediction(commit) {
+    const pre = preprocessStrokes(state.strokes);
+    state.features = pre.features;
+    if (pre.empty) {
+      state.result = null;
+    } else {
+      state.result = forward(pre.features);
+    }
+    updateMiniGrid();
+    updatePredictionUI(commit ? "draw" : "live");
+  }
+
+  function beginStroke(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
+    if (state.source !== "drawing" || state.padMode !== "draw") {
+      state.strokes = [];
+      state.sampleFeatures = null;
+      state.activeRecordId = null;
+      state.source = "drawing";
+      state.padMode = "draw";
+      state.features = new Float64Array(64);
+      state.result = null;
+      trueTag.hidden = true;
+      callTag.hidden = true;
+      inputNoteEl.textContent = "64 pixels · normalized 0–1";
+    }
+    const point = padPointFromEvent(e);
+    state.currentStroke = [point];
+    state.strokes.push(state.currentStroke);
+    state.drawing = true;
+    state.pointerId = e.pointerId !== undefined ? e.pointerId : 1;
+    if (padCanvas.setPointerCapture) {
+      try { padCanvas.setPointerCapture(state.pointerId); } catch (_) { /* mock or unsupported */ }
+    }
+    updatePadChrome();
+    redrawPad();
+    runDrawPrediction(false);
+    if (e.preventDefault) e.preventDefault();
+  }
+
+  function moveStroke(e) {
+    if (!state.drawing) return;
+    if (state.pointerId !== null && e.pointerId !== undefined && e.pointerId !== state.pointerId) return;
+    const stroke = state.currentStroke;
+    if (!stroke) return;
+    const point = padPointFromEvent(e);
+    const last = stroke[stroke.length - 1];
+    const dx = point.x - last.x;
+    const dy = point.y - last.y;
+    if (dx * dx + dy * dy < 0.4) return;
+    stroke.push(point);
+    redrawPad();
+    const t = nowMs();
+    if (t - state.lastLiveAt >= 65) {
+      state.lastLiveAt = t;
+      runDrawPrediction(false);
+    }
+    if (e.preventDefault) e.preventDefault();
+  }
+
+  function finishStroke(e) {
+    if (!state.drawing) return;
+    if (state.pointerId !== null && e.pointerId !== undefined && e.pointerId !== state.pointerId) return;
+    state.drawing = false;
+    state.currentStroke = null;
+    if (padCanvas.releasePointerCapture) {
+      try { padCanvas.releasePointerCapture(state.pointerId); } catch (_) { /* noop */ }
+    }
+    state.pointerId = null;
+    updatePadChrome();
+    redrawPad();
+    runDrawPrediction(true);
+    if (e.preventDefault) e.preventDefault();
+  }
+
+  function undoStroke() {
+    if (state.padMode !== "draw" || state.strokes.length === 0) return;
+    if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
+    state.strokes.pop();
+    state.currentStroke = null;
+    state.drawing = false;
+    if (state.strokes.length === 0) {
+      state.source = "drawing";
+      state.padMode = "draw";
+      state.features = new Float64Array(64);
+      state.result = null;
+      redrawPad();
+      updateMiniGrid();
+      updatePadChrome();
+      updatePredictionUI("clear");
+      return;
+    }
+    redrawPad();
+    runDrawPrediction(true);
+    updatePadChrome();
+  }
+
+  function clearPad() {
+    resetPadState();
+  }
+
+  function isEditableTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable === true;
+  }
+
+  padCanvas.addEventListener("pointerdown", beginStroke);
+  padCanvas.addEventListener("pointermove", moveStroke);
+  padCanvas.addEventListener("pointerup", finishStroke);
+  padCanvas.addEventListener("pointercancel", finishStroke);
+  padCanvas.addEventListener("pointerleave", (e) => { if (state.drawing && state.pointerId === e.pointerId) { /* captured pointer keeps moving */ } });
+  padCanvas.addEventListener("contextmenu", (e) => { if (e.preventDefault) e.preventDefault(); });
+  undoBtn.addEventListener("click", undoStroke);
+  clearBtn.addEventListener("click", clearPad);
+
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.altKey) return;
+    const target = e.target;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(e.key).toLowerCase() === "z") {
+      if (isEditableTarget(target) && target.tagName !== "BODY") return;
+      e.preventDefault();
+      undoStroke();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
+    if (isEditableTarget(target)) return;
+    if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      clearPad();
+    }
+  });
+
   const engineCheck = selfCheckEngine();
   console.log(
     `Handwritten digits model loaded: ${ARCH.join(" -> ")} | JS vs Python max |dp| = ${engineCheck.maxAbsDiff.toExponential(2)} over ${engineCheck.samples} test digits`
   );
 
-  globalThis.__DIGITS__ = { MODEL, forward, selfCheckEngine, formatProb, formatConfidence };
+  if (typeof ResizeObserver !== "undefined") {
+    const padObserver = new ResizeObserver(() => resizePad());
+    padObserver.observe(padFrame);
+  }
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("resize", resizePad);
+  }
+  if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+    document.fonts.ready.then(() => { resizePad(); });
+  }
+
+  // Stage 8 boot: start with an empty pad; sample loading arrives in Stage 13.
+  resizePad();
+  resetPadState();
+  updatePadChrome();
+
+  globalThis.__DIGITS__ = {
+    MODEL, forward, selfCheckEngine, formatProb, formatConfidence,
+    preprocessMask, preprocessStrokes, rasterizeStrokes,
+  };
 })();
 </script>
 </body>
