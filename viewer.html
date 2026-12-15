@@ -2157,7 +2157,7 @@ kbd {
   function sourceLabel() {
     if (state.source === "drawing") return "Your drawing";
     if (state.source === "test") return "Held-out sample";
-    if (state.source === "mistake") return "Misstep";
+    if (state.source === "mistake") return "Misclassified";
     if (state.source === "mine") return "My tests";
     if (state.source === "demo") return "Live demo";
     return "Waiting for ink";
@@ -2168,9 +2168,34 @@ kbd {
     padFrame.classList.toggle("is-sample", state.padMode === "sample");
     padModeEl.textContent = sourceLabel();
     undoBtn.disabled = !(state.padMode === "draw" && state.strokes.length > 0);
-    if (state.source === "drawing") inkMetaEl.textContent = "drawn · 320 px space";
-    else if (state.source === "blank") inkMetaEl.textContent = "no input yet";
-    if (state.source !== "drawing" && state.source !== "blank") inputNoteEl.textContent = "64 pixels · normalized 0–1";
+    let meta = "no input yet";
+    let note = "64 pixels · normalized 0–1";
+    let aria = "Drawing pad. Draw a digit from zero to nine with a mouse, pen or finger.";
+    if (state.source === "drawing") {
+      meta = "your ink";
+      note = "64 pixels · normalized 0–1";
+      aria = "Drawing pad with your strokes. Keep drawing or press C to clear.";
+    } else if (state.source === "test") {
+      meta = `sample ${pad3((state.sampleIndex || 0) + 1)} / ${MODEL.test_images.length}`;
+      note = "held-out · pixels 0–1";
+      aria = `Drawing pad showing held-out sample ${(state.sampleIndex || 0) + 1} of ${MODEL.test_images.length}; true label ${state.trueLabel}.`;
+    } else if (state.source === "mistake") {
+      meta = `mistake ${(state.mistakeCursor + 1)} / ${MODEL.misclassified.length}`;
+      note = "held-out · misclassified";
+      aria = `Drawing pad showing misclassified held-out sample with true label ${state.trueLabel}.`;
+    } else if (state.source === "mine") {
+      const rec = state.myTests.find((r) => r.id === state.activeRecordId);
+      meta = `saved ${rec ? "#" + pad2(rec.id) : ""}`.trim();
+      note = "saved drawing · 8 × 8";
+      aria = `Drawing pad showing a saved drawing from My Tests, predicted ${state.result ? state.result.pred : "unknown"}.`;
+    } else if (state.source === "demo") {
+      meta = "pre-recorded";
+      note = "stroke path · 8 × 8";
+      aria = "Drawing pad replaying a pre-recorded demo stroke path.";
+    }
+    inkMetaEl.textContent = meta;
+    inputNoteEl.textContent = note;
+    padCanvas.setAttribute("aria-label", aria);
   }
 
   function resetPadState() {
@@ -3145,6 +3170,70 @@ kbd {
   });
   replayBtnEl.addEventListener("click", toggleReplay);
 
+  /* ====================================================== held-out samples */
+
+  const INITIAL_SAMPLE_INDEX = 13;
+  const nextBtnEl = $("nextBtn");
+  const mistakeBtnEl = $("mistakeBtn");
+  const scoreLineEl = $("scoreLine");
+
+  function syncModelMeta() {
+    const total = MODEL.test_images.length;
+    const errors = MODEL.misclassified.length;
+    const acc = MODEL.meta.final_test_accuracy;
+    if (scoreLineEl) {
+      scoreLineEl.innerHTML =
+        `<strong>${formatPercent(acc, 1)}</strong> on ${total} held-out digits` +
+        `<span class="meta-sep">·</span><span id="errorCount">${errors} misclassified</span>`;
+    }
+  }
+
+  function loadSample(index, kind, reason) {
+    if (typeof stopDemo === "function") stopDemo(false);
+    const features = Float64Array.from(MODEL.test_images[index]);
+    state.source = kind;
+    state.padMode = "sample";
+    state.strokes = [];
+    state.currentStroke = null;
+    state.drawing = false;
+    state.pointerId = null;
+    state.activeRecordId = null;
+    state.sampleFeatures = features;
+    state.samples = [];
+    state.features = features;
+    state.sampleIndex = index;
+    state.trueLabel = MODEL.test_labels[index];
+    state.result = forward(features);
+    trueTag.hidden = false;
+    trueTagValue.textContent = String(state.trueLabel);
+    const wrong = state.result.pred !== state.trueLabel;
+    callTag.hidden = !wrong;
+    if (wrong) callTagValue.textContent = String(state.result.pred);
+    updatePadChrome();
+    updateMiniGrid();
+    redrawPad();
+    updatePredictionUI(reason);
+  }
+
+  function nextSample() {
+    const total = MODEL.test_images.length;
+    state.testCursor = (state.testCursor + 1) % total;
+    loadSample(state.testCursor, "test", "load");
+  }
+
+  function nextMistake() {
+    const mistakes = MODEL.misclassified;
+    if (!mistakes || mistakes.length === 0) {
+      announce("No misclassified held-out digits.");
+      return;
+    }
+    state.mistakeCursor = (state.mistakeCursor + 1) % mistakes.length;
+    loadSample(mistakes[state.mistakeCursor], "mistake", "mistake");
+  }
+
+  nextBtnEl.addEventListener("click", nextSample);
+  mistakeBtnEl.addEventListener("click", nextMistake);
+
   function runDrawPrediction(commit) {
     const pre = preprocessStrokes(state.strokes);
     state.features = pre.features;
@@ -3162,6 +3251,7 @@ kbd {
     if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
     if (state.source !== "drawing" || state.padMode !== "draw") {
       state.strokes = [];
+      state.samples = [];
       state.sampleFeatures = null;
       state.activeRecordId = null;
       state.source = "drawing";
@@ -3299,14 +3389,15 @@ kbd {
     document.fonts.ready.then(() => { resizePad(); buildStaticCache(); refreshNetwork(); redrawSparklines(); });
   }
 
-  // Boot: empty pad for now; held-out sample loading arrives in Stage 13.
+  // Boot: load a held-out sample so the page starts alive.
   resizePad();
   resizeNetwork();
   buildHeatmap();
   selectHeatCell(HEATMAP.selected.h, HEATMAP.selected.d, { focus: false });
   initReplay();
-  resetPadState();
-  updatePadChrome();
+  syncModelMeta();
+  state.testCursor = INITIAL_SAMPLE_INDEX;
+  loadSample(INITIAL_SAMPLE_INDEX, "test", "boot");
 
   globalThis.__DIGITS__ = {
     MODEL, forward, selfCheckEngine, formatProb, formatConfidence,
