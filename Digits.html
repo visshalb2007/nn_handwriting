@@ -3239,6 +3239,131 @@ kbd {
   nextBtnEl.addEventListener("click", nextSample);
   mistakeBtnEl.addEventListener("click", nextMistake);
 
+  /* ============================================================= My Tests */
+
+  const MAX_MY_TESTS = 6;
+  const testsStripEl = $("testsStrip");
+  const myTestsCountEl = $("myTestsCount");
+
+  function cloneStrokes(strokes) {
+    return strokes.map((stroke) => stroke.map((p) => ({ x: p.x, y: p.y })));
+  }
+
+  function createThumbnail(strokes, features) {
+    const size = 112;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#060606";
+    ctx.fillRect(0, 0, size, size);
+    if (strokes && strokes.length > 0) {
+      drawStrokesOnContext(ctx, strokes, size / PAD_SPACE, size / PAD_SPACE, "#f2efe8", PAD_STROKE_WIDTH, false);
+    } else if (features) {
+      drawFeatureBlock(ctx, features, size, size);
+    }
+    try {
+      return canvas.toDataURL("image/png");
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function archiveCurrentDrawing() {
+    if (state.source !== "drawing" || state.strokes.length === 0 || !state.result) return null;
+    const record = {
+      id: state.nextRecordId++,
+      pred: state.result.pred,
+      confidence: state.result.confidence,
+      features: Array.from(state.features),
+      strokes: cloneStrokes(state.strokes),
+      thumb: createThumbnail(state.strokes, state.features),
+    };
+    state.myTests.unshift(record);
+    if (state.myTests.length > MAX_MY_TESTS) state.myTests.length = MAX_MY_TESTS;
+    renderMyTests();
+    return record;
+  }
+
+  function renderMyTests() {
+    myTestsCountEl.textContent = `${state.myTests.length} / ${MAX_MY_TESTS}`;
+    testsStripEl.textContent = "";
+    state.myTests.forEach((record, index) => {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "test-card" + (record.id === state.activeRecordId ? " is-active" : "");
+      card.dataset.id = String(record.id);
+      card.title = "Reload this drawing";
+      card.setAttribute(
+        "aria-label",
+        `Saved drawing ${index + 1}: predicted ${record.pred} with ${formatConfidence(record.confidence)} confidence. Reload this drawing.`
+      );
+      const img = document.createElement("img");
+      img.className = "test-thumb";
+      img.width = 44;
+      img.height = 44;
+      img.alt = "";
+      img.draggable = false;
+      if (record.thumb) img.src = record.thumb;
+      const copy = document.createElement("span");
+      copy.className = "test-card-copy";
+      const predLine = document.createElement("span");
+      predLine.className = "test-card-pred";
+      const arrow = document.createElement("span");
+      arrow.className = "arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "\u2192";
+      const pred = document.createElement("span");
+      pred.className = "pred";
+      pred.textContent = String(record.pred);
+      predLine.appendChild(arrow);
+      predLine.appendChild(pred);
+      const conf = document.createElement("span");
+      conf.className = "test-card-conf";
+      conf.textContent = `${formatConfidence(record.confidence)} \u00b7 #${pad2(record.id)}`;
+      copy.appendChild(predLine);
+      copy.appendChild(conf);
+      card.appendChild(img);
+      card.appendChild(copy);
+      card.addEventListener("click", () => loadSavedDrawing(record.id));
+      testsStripEl.appendChild(card);
+    });
+    const emptySlots = MAX_MY_TESTS - state.myTests.length;
+    for (let i = 0; i < emptySlots; i++) {
+      const slot = document.createElement("span");
+      slot.className = "test-slot";
+      slot.setAttribute("aria-hidden", "true");
+      slot.textContent = pad2(state.myTests.length + i + 1);
+      testsStripEl.appendChild(slot);
+    }
+  }
+
+  function loadSavedDrawing(id) {
+    const record = state.myTests.find((r) => r.id === id);
+    if (!record) return;
+    if (typeof stopDemo === "function") stopDemo(false);
+    state.source = "mine";
+    state.padMode = "draw";
+    state.strokes = cloneStrokes(record.strokes);
+    state.currentStroke = null;
+    state.drawing = false;
+    state.pointerId = null;
+    state.activeRecordId = record.id;
+    state.sampleFeatures = null;
+    state.samples = [];
+    state.trueLabel = null;
+    state.sampleIndex = null;
+    state.features = Float64Array.from(record.features);
+    state.result = forward(state.features);
+    trueTag.hidden = true;
+    callTag.hidden = true;
+    updatePadChrome();
+    updateMiniGrid();
+    redrawPad();
+    renderMyTests();
+    updatePredictionUI("mine");
+  }
+
   function runDrawPrediction(commit) {
     const pre = preprocessStrokes(state.strokes);
     state.features = pre.features;
@@ -3255,6 +3380,7 @@ kbd {
     if (e.button !== undefined && e.button !== 0) return;
     if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
     if (state.source !== "drawing" || state.padMode !== "draw") {
+      const wasSaved = state.source === "mine" || state.activeRecordId !== null;
       state.strokes = [];
       state.samples = [];
       state.sampleFeatures = null;
@@ -3267,7 +3393,7 @@ kbd {
       state.sampleIndex = null;
       trueTag.hidden = true;
       callTag.hidden = true;
-      inputNoteEl.textContent = "64 pixels · normalized 0–1";
+      if (wasSaved) renderMyTests();
     }
     const point = padPointFromEvent(e);
     state.currentStroke = [point];
@@ -3321,6 +3447,12 @@ kbd {
   function undoStroke() {
     if (state.padMode !== "draw" || state.strokes.length === 0) return;
     if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
+    const wasSaved = state.activeRecordId !== null;
+    if (wasSaved) {
+      state.activeRecordId = null;
+      state.source = "drawing";
+      renderMyTests();
+    }
     state.strokes.pop();
     state.currentStroke = null;
     state.drawing = false;
@@ -3341,7 +3473,16 @@ kbd {
   }
 
   function clearPad() {
+    if (state.source === "demo" && typeof stopDemo === "function") stopDemo(false);
+    const saved = archiveCurrentDrawing();
     resetPadState();
+    updatePadChrome();
+    updatePredictionUI("clear");
+    if (saved) {
+      announce(
+        `Canvas cleared. Saved drawing to My Tests; predicted ${saved.pred} with ${formatConfidence(saved.confidence)} confidence.`
+      );
+    }
   }
 
   function isEditableTarget(target) {
@@ -3401,6 +3542,7 @@ kbd {
   selectHeatCell(HEATMAP.selected.h, HEATMAP.selected.d, { focus: false });
   initReplay();
   syncModelMeta();
+  renderMyTests();
   state.testCursor = INITIAL_SAMPLE_INDEX;
   loadSample(INITIAL_SAMPLE_INDEX, "test", "boot");
 
