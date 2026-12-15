@@ -3960,10 +3960,83 @@ kbd {
   state.testCursor = INITIAL_SAMPLE_INDEX;
   loadSample(INITIAL_SAMPLE_INDEX, "test", "boot");
 
+  function appAdvance(seconds) {
+    const total = Math.max(0, Number(seconds) || 0);
+    const steps = Math.max(1, Math.ceil(total / 0.016));
+    const dt = total / steps;
+    for (let i = 0; i < steps; i++) {
+      advanceDemoFrame(dt);
+      advanceReplayFrame(dt);
+    }
+    return { epoch: HEATMAP.epoch, replaying, demoActive: demo.active, demoPhase: demo.phase, demoIndex: demo.index };
+  }
+
+  function getAppState() {
+    const res = state.result;
+    return {
+      source: state.source,
+      padMode: state.padMode,
+      strokes: state.strokes.length,
+      hasInk: !!res,
+      pred: res ? res.pred : null,
+      confidence: res ? res.confidence : null,
+      probs: res ? Array.from(res.probs) : null,
+      active: res ? { h1: res.active.h1, h2: res.active.h2 } : null,
+      epoch: HEATMAP.epoch,
+      selected: { h: HEATMAP.selected.h, d: HEATMAP.selected.d },
+      replaying,
+      demoActive: demo.active,
+      demoIndex: demo.index,
+      demoPhase: demo.phase,
+      demoCount: DEMO_DIGITS.length,
+      myTests: state.myTests.map((r) => ({ id: r.id, pred: r.pred, confidence: r.confidence })),
+      myTestsCount: state.myTests.length,
+      activeRecordId: state.activeRecordId,
+      trueLabel: state.trueLabel,
+      sampleIndex: state.sampleIndex,
+      testCursor: state.testCursor,
+      mistakeCursor: state.mistakeCursor,
+      live: livePredictionEl.textContent,
+      tickActive: tickHandle !== null,
+      reducedMotion,
+      netParticles: netScene.particles.length,
+      netEdges: netScene.edges.length,
+      hovered: hoveredNode,
+      fullscreen: !!fullscreenElement(),
+      shortcutsOpen: shortcutsEl.classList.contains("is-open"),
+      shortcutsExpanded: shortcutsBtnEl.getAttribute("aria-expanded") === "true",
+    };
+  }
+
   globalThis.__DIGITS__ = {
     MODEL, forward, selfCheckEngine, formatProb, formatConfidence,
     preprocessMask, preprocessStrokes, rasterizeStrokes,
-    app: { state, loadSample: null, setEpoch: null },
+    app: {
+      state,
+      getState: getAppState,
+      advance: appAdvance,
+      forward,
+      loadSample,
+      nextSample,
+      nextMistake,
+      undoStroke,
+      clearPad,
+      setEpoch,
+      selectHeatCell,
+      toggleReplay,
+      setReplayState,
+      toggleDemo,
+      startDemo,
+      stopDemo,
+      toggleFullscreen,
+      loadSavedDrawing,
+      HEATMAP,
+      DEMO_DIGITS,
+      preprocessMask,
+      preprocessStrokes,
+      weightAt: (epoch, h, d) => MODEL.history[epoch].W3[h][d],
+      heatColor,
+    },
   };
 })();
 </script>
