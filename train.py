@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "model.json"
 TEMPLATE_PATH = ROOT / "viewer.html"
 DIGITS_PATH = ROOT / "Digits.html"
+FONTS_PATH = ROOT / "vendor" / "fonts.css"
 
 
 def one_hot(y: np.ndarray, n_classes: int = N_CLASSES) -> np.ndarray:
@@ -484,6 +485,11 @@ def build_viewer(
     template = template_path.read_text(encoding="utf-8")
     if "/*__MODEL__*/" not in template:
         raise ValueError(f"{template_path.name} is missing the /*__MODEL__*/ placeholder")
+    if "/*__FONTS__*/" in template:
+        if not FONTS_PATH.exists():
+            raise FileNotFoundError(f"Missing embedded font stylesheet: {FONTS_PATH}")
+        fonts = FONTS_PATH.read_text(encoding="utf-8").strip()
+        template = template.replace("/*__FONTS__*/", fonts)
     payload = json.dumps(model, separators=(",", ":"), ensure_ascii=True)
     html = template.replace("/*__MODEL__*/", payload)
     output_path.write_text(html, encoding="utf-8", newline="\n")
