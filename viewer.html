@@ -1863,6 +1863,142 @@ kbd {
     return preprocessMask(rasterizeStrokes(strokes, RASTER_SIZE), RASTER_SIZE);
   }
 
+  /* ========================================================== weight heatmap */
+
+  const HEATMAP = {
+    epoch: MODEL.history.length - 1,
+    maxAbs: 1,
+    cells: [],
+    selected: { h: 8, d: 1 },
+    built: false,
+  };
+  const heatmapGridEl = $("heatmapGrid");
+  const heatmapXLabelsEl = $("heatmapXLabels");
+  const heatmapYLabelsEl = $("heatmapYLabels");
+  const weightNameEl = $("weightName");
+  const weightValueEl = $("weightValue");
+  const weightDeltaEl = $("weightDelta");
+  const weightEpochMetaEl = $("weightEpochMeta");
+
+  function heatColor(weight, maxAbs) {
+    const t = Math.sqrt(clamp(Math.abs(weight) / Math.max(maxAbs, 1e-9), 0, 1));
+    const target = weight >= 0 ? POS_RGB : NEG_RGB;
+    return mixRgb([22, 22, 21], target, 0.08 + 0.92 * t);
+  }
+
+  function buildHeatmap() {
+    if (HEATMAP.built) return;
+    let maxAbs = 1e-9;
+    for (const entry of MODEL.history) {
+      for (let h = 0; h < N_H2; h++) {
+        for (let d = 0; d < N_OUT; d++) {
+          const v = Math.abs(entry.W3[h][d]);
+          if (v > maxAbs) maxAbs = v;
+        }
+      }
+    }
+    HEATMAP.maxAbs = maxAbs;
+
+    heatmapXLabelsEl.textContent = "";
+    for (let h = 0; h < N_H2; h++) {
+      const label = document.createElement("span");
+      label.textContent = String(h);
+      heatmapXLabelsEl.appendChild(label);
+    }
+    heatmapYLabelsEl.textContent = "";
+    for (let d = 0; d < N_OUT; d++) {
+      const label = document.createElement("span");
+      label.textContent = String(d);
+      heatmapYLabelsEl.appendChild(label);
+    }
+
+    heatmapGridEl.textContent = "";
+    for (let d = 0; d < N_OUT; d++) {
+      for (let h = 0; h < N_H2; h++) {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "heat-cell";
+        cell.dataset.h = String(h);
+        cell.dataset.d = String(d);
+        cell.setAttribute("aria-pressed", "false");
+        cell.setAttribute("tabindex", "-1");
+        cell.addEventListener("click", () => selectHeatCell(h, d, { focus: false }));
+        heatmapGridEl.appendChild(cell);
+        HEATMAP.cells.push(cell);
+      }
+    }
+    heatmapGridEl.addEventListener("keydown", (e) => {
+      const target = e.target;
+      if (!target || !target.dataset || target.dataset.h === undefined) return;
+      const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const move = moves[e.key];
+      if (!move) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const h = clamp(Number(target.dataset.h) + move[0], 0, N_H2 - 1);
+      const d = clamp(Number(target.dataset.d) + move[1], 0, N_OUT - 1);
+      selectHeatCell(h, d, { focus: true });
+    });
+    HEATMAP.built = true;
+  }
+
+  function renderHeatmap(epoch) {
+    buildHeatmap();
+    const W3 = MODEL.history[epoch].W3;
+    const sel = HEATMAP.selected;
+    for (let d = 0; d < N_OUT; d++) {
+      for (let h = 0; h < N_H2; h++) {
+        const cell = HEATMAP.cells[d * N_H2 + h];
+        const weight = W3[h][d];
+        const selected = h === sel.h && d === sel.d;
+        cell.style.backgroundColor = heatColor(weight, HEATMAP.maxAbs);
+        cell.dataset.weight = String(weight);
+        const sign = weight >= 0 ? "positive" : "negative";
+        const label = `Hidden unit ${h} to digit ${d}: ${sign} weight ${formatSigned(weight, 4)}`;
+        cell.setAttribute("aria-label", label + (selected ? ", selected" : ""));
+        cell.title = `H2[${h}] \u2192 ${d}: ${formatSigned(weight, 4)}`;
+      }
+    }
+  }
+
+  function updateWeightReadout() {
+    const epoch = HEATMAP.epoch;
+    const sel = HEATMAP.selected;
+    const W3 = MODEL.history[epoch].W3;
+    const weight = W3[sel.h][sel.d];
+    const prev = epoch > 0 ? W3[sel.h][sel.d] - MODEL.history[epoch - 1].W3[sel.h][sel.d] : null;
+    weightNameEl.textContent = `H2[${sel.h}] \u2192 ${sel.d}`;
+    weightValueEl.textContent = formatSigned(weight, 4);
+    weightValueEl.classList.toggle("is-neg", weight < 0);
+    weightDeltaEl.textContent = formatDelta(prev);
+    weightDeltaEl.title = epoch > 0 ? `Change from epoch ${epoch - 1} to epoch ${epoch}` : "No previous epoch";
+    weightEpochMetaEl.textContent = `Epoch ${epoch} / ${MODEL.history.length - 1}`;
+    if (typeof updateWeightSparkline === "function") updateWeightSparkline();
+  }
+
+  function selectHeatCell(h, d, opts = {}) {
+    h = clamp(h, 0, N_H2 - 1);
+    d = clamp(d, 0, N_OUT - 1);
+    HEATMAP.selected = { h, d };
+    for (let yy = 0; yy < N_OUT; yy++) {
+      for (let hh = 0; hh < N_H2; hh++) {
+        const cell = HEATMAP.cells[yy * N_H2 + hh];
+        if (!cell) continue;
+        const selected = hh === h && yy === d;
+        cell.classList.toggle("is-selected", selected);
+        cell.setAttribute("aria-pressed", selected ? "true" : "false");
+        cell.setAttribute("tabindex", selected ? "0" : "-1");
+      }
+    }
+    renderHeatmap(HEATMAP.epoch);
+    if (opts.focus) {
+      const selectedCell = HEATMAP.cells[d * N_H2 + h];
+      if (selectedCell && selectedCell.focus) selectedCell.focus();
+    }
+    updateWeightReadout();
+    if (typeof updateWeightSparkline === "function") updateWeightSparkline();
+  }
+
   /* ============================================================ drawing pad */
 
   function mixRgb(a, b, t) {
@@ -2917,6 +3053,9 @@ kbd {
   // Boot: empty pad for now; held-out sample loading arrives in Stage 13.
   resizePad();
   resizeNetwork();
+  buildHeatmap();
+  renderHeatmap(HEATMAP.epoch);
+  selectHeatCell(HEATMAP.selected.h, HEATMAP.selected.d, { focus: false });
   resetPadState();
   updatePadChrome();
 
