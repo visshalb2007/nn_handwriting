@@ -6,6 +6,7 @@
 <title>Handwritten digits · neural network demo</title>
 <meta name="description" content="Draw a digit and watch a tiny 64 → 32 → 16 → 10 neural network classify it live. Fully offline.">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#050505">
 <style>
 /*__FONTS__*/
 :root {
@@ -352,7 +353,7 @@ kbd {
 
 .zone-input { display: flex; flex-direction: column; }
 
-.pad-area { display: flex; justify-content: center; }
+.pad-area { display: flex; justify-content: center; width: 100%; }
 
 .pad-frame {
   position: relative;
@@ -553,6 +554,7 @@ kbd {
   cursor: default;
   touch-action: pan-y;
 }
+.scroll-hint { display: none; }
 
 .diagram-foot {
   display: flex;
@@ -643,7 +645,17 @@ kbd {
   font-variant-numeric: lining-nums tabular-nums;
   transform: translateY(-2px);
 }
-.readout-digit.is-empty { color: #4b4b47; text-shadow: none; }
+.readout-digit.is-empty {
+  font-family: var(--font-sans);
+  font-weight: 300;
+  font-size: clamp(3.4rem, 5vw, 4.6rem);
+  line-height: 1;
+  letter-spacing: -0.05em;
+  color: #5b5b56;
+  text-shadow: none;
+  transform: none;
+  padding-bottom: 8px;
+}
 .readout-side { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-bottom: 3px; }
 .confidence {
   font-family: var(--font-sans);
@@ -1056,6 +1068,7 @@ kbd {
 }
 .tests-strip::-webkit-scrollbar { height: 5px; }
 .tests-strip::-webkit-scrollbar-thumb { background: #2e2e2a; border-radius: 999px; }
+.tests-strip:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 8px; }
 .test-slot {
   flex: 1 0 104px;
   max-width: 150px;
@@ -1063,13 +1076,13 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px dashed #262622;
+  border: 1px dashed #2c2c28;
   border-radius: 8px;
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: #5b5b56;
+  color: #85857f;
   user-select: none;
 }
 .test-card {
@@ -1217,6 +1230,7 @@ kbd {
   .workbench-main .zone + .zone { border-left: 0; border-top: 1px solid var(--line); }
   .zone-input { align-items: center; }
   .zone-input > .zone-head,
+  .zone-input > .pad-area,
   .zone-input > .pad-controls,
   .zone-input > .input-strip { width: 100%; max-width: 520px; }
   .pad-frame { max-width: 320px; }
@@ -1247,6 +1261,7 @@ kbd {
   .zone { padding: 15px 16px 16px; }
   .zone-head { margin-bottom: 11px; }
   .zone-input > .zone-head,
+  .zone-input > .pad-area,
   .zone-input > .pad-controls,
   .zone-input > .input-strip,
   .zone-output > * { max-width: 380px; }
@@ -1262,6 +1277,28 @@ kbd {
     overscroll-behavior-x: contain;
   }
   #networkCanvas { width: 680px; min-width: 680px; height: 318px; }
+  .scroll-hint {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 6;
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 9px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    background: rgba(5, 5, 5, 0.86);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .diagram-scroll.is-scrolled + .scroll-hint { opacity: 0; }
   .diagram-caption { font-size: 8.5px; }
   .analytics { grid-template-columns: minmax(0, 1fr); }
   .analytics .zone { min-height: 0; padding: 14px 16px 15px; }
@@ -1313,7 +1350,8 @@ kbd {
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <h1>Handwritten <em>digits</em></h1>
       </div>
-      <p class="brand-meta" aria-label="Neural network: 64 to 32 to 16 to 10">
+      <p class="brand-meta">
+        <span class="sr-only">Neural network: 64 to 32 to 16 to 10</span>
         <span class="pulse" aria-hidden="true"></span>
         <span aria-hidden="true">NEURAL NETWORK</span>
         <span class="brand-sep" aria-hidden="true">/</span>
@@ -1397,6 +1435,7 @@ kbd {
             <div class="diagram-scroll" id="diagramScroll" tabindex="0" aria-label="Network diagram. Scroll horizontally on small screens.">
               <canvas id="networkCanvas" role="img" aria-label="Network diagram: 8 by 8 input pixels, 32 unit hidden layer, 16 unit hidden layer, and 10 softmax outputs."></canvas>
             </div>
+            <span class="scroll-hint" id="scrollHint" aria-hidden="true">scroll →</span>
           </div>
 
           <div class="diagram-foot">
@@ -1527,7 +1566,7 @@ kbd {
         <div class="my-tests-title"><h2 id="myTestsTitle">My tests</h2><span class="micro-count" id="myTestsCount">0 / 6</span></div>
         <p class="my-tests-hint">Draw a digit, then press Clear to keep it here.</p>
       </div>
-      <div class="tests-strip" id="testsStrip" aria-label="Saved drawings">
+      <div class="tests-strip" id="testsStrip" role="group" aria-label="Saved drawings" tabindex="0">
         <span class="test-slot" aria-hidden="true">01</span>
         <span class="test-slot" aria-hidden="true">02</span>
         <span class="test-slot" aria-hidden="true">03</span>
@@ -2903,6 +2942,9 @@ kbd {
     updateHoverReadout(false);
     drawNetworkNow();
   });
+  diagramScroll.addEventListener("scroll", () => {
+    diagramScroll.classList.toggle("is-scrolled", diagramScroll.scrollLeft > 8);
+  }, { passive: true });
 
   if (motionQuery) {
     const onMotionChange = (ev) => {
