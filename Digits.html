@@ -1953,6 +1953,8 @@ kbd {
     mistakeCursor: -1,
     myTests: [],
     nextRecordId: 1,
+    trueLabel: null,
+    sampleIndex: null,
   };
 
   const padCanvas = $("padCanvas");
@@ -2052,6 +2054,8 @@ kbd {
     state.activeRecordId = null;
     state.features = new Float64Array(64);
     state.result = null;
+    state.trueLabel = null;
+    state.sampleIndex = null;
     trueTag.hidden = true;
     callTag.hidden = true;
     padCanvas.setAttribute?.("aria-label", "Drawing pad. Draw a digit from zero to nine with a mouse, pen or finger.");
@@ -2071,8 +2075,112 @@ kbd {
     };
   }
 
-  function updatePredictionUI() {
-    /* Prediction readout is wired in Stage 9. */
+  /* ======================================================= prediction panel */
+
+  const predDigitEl = $("predDigit");
+  const confValueEl = $("confValue");
+  const predNoteEl = $("predNote");
+  const probListEl = $("probList");
+  const activeLineEl = $("activeLine");
+  const livePredictionEl = $("livePrediction");
+
+  const probRows = [];
+  probListEl.textContent = "";
+  for (let d = 0; d < N_OUT; d++) {
+    const row = document.createElement("div");
+    row.className = "prob-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.digit = String(d);
+    const digitEl = document.createElement("span");
+    digitEl.className = "prob-digit";
+    digitEl.textContent = String(d);
+    const trackEl = document.createElement("span");
+    trackEl.className = "prob-track";
+    const fillEl = document.createElement("span");
+    fillEl.className = "prob-fill";
+    fillEl.style.width = "0%";
+    trackEl.appendChild(fillEl);
+    const valEl = document.createElement("span");
+    valEl.className = "prob-val";
+    valEl.textContent = "<0.1%";
+    row.appendChild(digitEl);
+    row.appendChild(trackEl);
+    row.appendChild(valEl);
+    probListEl.appendChild(row);
+    probRows.push({ row, fill: fillEl, val: valEl });
+  }
+
+  function announce(message) {
+    if (livePredictionEl) livePredictionEl.textContent = message;
+  }
+
+  function predictionNote() {
+    const res = state.result;
+    if (!res) return { text: "Draw a digit on the pad", cls: "readout-note" };
+    if (state.source === "drawing") return { text: "Your drawing · live prediction", cls: "readout-note" };
+    if (state.source === "mine") return { text: "From My Tests · saved drawing", cls: "readout-note" };
+    if (state.source === "demo") return { text: "Pre-recorded stroke path", cls: "readout-note" };
+    if (state.source === "mistake") {
+      return { text: `Misclassified · true label ${state.trueLabel}`, cls: "readout-note is-error" };
+    }
+    if (state.source === "test") {
+      const correct = state.trueLabel !== null && res.pred === state.trueLabel;
+      return {
+        text: correct ? "Held-out sample · correct" : `Held-out sample · true label ${state.trueLabel}`,
+        cls: correct ? "readout-note" : "readout-note is-error",
+      };
+    }
+    return { text: "", cls: "readout-note" };
+  }
+
+  function updatePredictionUI(reason) {
+    const res = state.result;
+    if (!res) {
+      predDigitEl.textContent = "\u2013";
+      predDigitEl.classList.add("is-empty");
+      confValueEl.textContent = "\u2014";
+      activeLineEl.textContent = `0 / ${N_H1} active \u00b7 0 / ${N_H2} active`;
+      for (const item of probRows) {
+        item.row.classList.remove("is-winner");
+        item.fill.style.width = "0%";
+        item.val.textContent = "\u2014";
+        item.row.setAttribute("aria-label", `Digit ${item.row.dataset.digit}: no prediction`);
+      }
+      predNoteEl.textContent = "Draw a digit on the pad";
+      predNoteEl.className = "readout-note";
+      if (reason === "clear") announce("Canvas cleared. Draw a digit or press N for a held-out sample.");
+    } else {
+      const winner = res.pred;
+      predDigitEl.textContent = String(winner);
+      predDigitEl.classList.remove("is-empty");
+      confValueEl.textContent = formatConfidence(res.confidence);
+      activeLineEl.textContent = `${res.active.h1} / ${N_H1} active \u00b7 ${res.active.h2} / ${N_H2} active`;
+      for (let d = 0; d < N_OUT; d++) {
+        const p = res.probs[d];
+        const item = probRows[d];
+        item.row.classList.toggle("is-winner", d === winner);
+        item.fill.style.width = (p * 100).toFixed(2) + "%";
+        item.val.textContent = formatProb(p);
+        item.row.setAttribute("aria-label", `Digit ${d}: ${formatProb(p)} probability`);
+      }
+      const note = predictionNote();
+      predNoteEl.textContent = note.text;
+      predNoteEl.className = note.cls;
+      if (reason === "draw") {
+        announce(`Prediction: ${winner}. Confidence ${formatConfidence(res.confidence)}.`);
+      } else if (reason === "load") {
+        announce(`Held-out sample ${state.sampleIndex + 1} of ${MODEL.test_images.length}. True label ${state.trueLabel}. Predicted ${winner} with ${formatConfidence(res.confidence)} confidence.`);
+      } else if (reason === "mistake") {
+        announce(`Mistake ${state.mistakeCursor + 1} of ${MODEL.misclassified.length}. True label ${state.trueLabel}. Predicted ${winner} with ${formatConfidence(res.confidence)} confidence.`);
+      } else if (reason === "mine") {
+        announce(`Saved drawing loaded. Predicted ${winner} with ${formatConfidence(res.confidence)} confidence.`);
+      }
+    }
+    onPredictionChanged();
+  }
+
+  function onPredictionChanged() {
+    /* The network diagram hooks in at Stage 10. */
   }
 
   function runDrawPrediction(commit) {
@@ -2098,6 +2206,8 @@ kbd {
       state.padMode = "draw";
       state.features = new Float64Array(64);
       state.result = null;
+      state.trueLabel = null;
+      state.sampleIndex = null;
       trueTag.hidden = true;
       callTag.hidden = true;
       inputNoteEl.textContent = "64 pixels · normalized 0–1";
