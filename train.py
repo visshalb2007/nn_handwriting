@@ -3,20 +3,36 @@
 Pipeline: load and split the UCI digits dataset, train a small MLP from scratch,
 export the model, and build the standalone offline viewer.
 
-Stage 3: manual backpropagation, Adam and numerical gradient checks.
+Stage 4: train with shift augmentation, record history and export model.json.
 """
 
 from __future__ import annotations
 
+import json
+import time
+from pathlib import Path
+
 import numpy as np
+from scipy.ndimage import shift as nd_shift
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
 
 SEED = 42
 INIT_SEED = 42
+SHUFFLE_SEED = 0
 TEST_SIZE = 0.2
 N_CLASSES = 10
 ARCHITECTURE = (64, 32, 16, 10)
+EPOCHS = 45
+BATCH_SIZE = 80
+MINI_BATCHES = 90
+LEARNING_RATE = 0.003
+BETA1 = 0.9
+BETA2 = 0.999
+ADAM_EPS = 1e-8
+AUGMENT_SHIFTS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+WEIGHT_DECIMALS = 7
+MODEL_PATH = Path(__file__).with_name("model.json")
 
 
 def one_hot(y: np.ndarray, n_classes: int = N_CLASSES) -> np.ndarray:
@@ -257,6 +273,200 @@ def print_check_report() -> bool:
     return ok
 
 
+def augment_training_data(
+    X_train: np.ndarray, y_train: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Add four one-pixel shifted copies of every training image.
+
+    Originals are kept first, followed by one block per shift. Shifted pixels
+    are clipped back to [0, 1]. Only the training split is ever augmented.
+    """
+    images = X_train.reshape(-1, 8, 8)
+    xs = [X_train]
+    ys = [y_train]
+    for shift in AUGMENT_SHIFTS:
+        moved = np.stack(
+            [
+                nd_shift(
+                    image,
+                    shift,
+                    order=1,
+                    mode="constant",
+                    cval=0.0,
+                    prefilter=False,
+                )
+                for image in images
+            ]
+        ).reshape(-1, 64)
+        xs.append(np.clip(moved, 0.0, 1.0))
+        ys.append(y_train)
+    return np.concatenate(xs, axis=0), np.concatenate(ys, axis=0)
+
+
+def _round_nested(values: np.ndarray, decimals: int) -> list:
+    """Round an array recursively to plain Python lists."""
+    if values.ndim == 1:
+        return [round(float(v), decimals) for v in values]
+    return [_round_nested(row, decimals) for row in values]
+
+
+def _history_entry(
+    epoch: int, params: dict[str, np.ndarray], X_train: np.ndarray, y_train: np.ndarray,
+    X_test: np.ndarray, y_test: np.ndarray, decimals: int | None = None,
+) -> dict:
+    train_loss, train_acc = evaluate(params, X_train, y_train)
+    test_loss, test_acc = evaluate(params, X_test, y_test)
+    W3 = (
+        _round_nested(params["W3"], decimals)
+        if decimals is not None
+        else params["W3"].tolist()
+    )
+    return {
+        "epoch": epoch,
+        "train_loss": float(train_loss),
+        "train_acc": float(train_acc),
+        "test_loss": float(test_loss),
+        "test_acc": float(test_acc),
+        "W3": W3,
+    }
+
+
+def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], float]:
+    """Train the MLP and return ``(model_payload, rounded_params, seconds)``."""
+    X_train, X_test, y_train, y_test = load_data()
+    X_aug, y_aug = augment_training_data(X_train, y_train)
+    assert X_aug.shape[0] == 1437 * 5 == 7185
+
+    params = init_params(INIT_SEED)
+    optimizer = Adam(params, lr=LEARNING_RATE, beta1=BETA1, beta2=BETA2, eps=ADAM_EPS)
+    shuffle_rng = np.random.default_rng(SHUFFLE_SEED)
+
+    history = [_history_entry(0, params, X_aug, y_aug, X_test, y_test)]
+    started = time.perf_counter()
+
+    if verbose:
+        print(
+            f"Training {ARCHITECTURE[0]} -> {ARCHITECTURE[1]} -> {ARCHITECTURE[2]} -> {ARCHITECTURE[3]} "
+            f"on {X_aug.shape[0]:,} samples "
+            f"({EPOCHS} epochs x {MINI_BATCHES} mini-batches of {BATCH_SIZE}, Adam lr={LEARNING_RATE})"
+        )
+        print(" epoch  train loss  train acc  test loss  test acc")
+
+    for epoch in range(1, EPOCHS + 1):
+        order = shuffle_rng.permutation(X_aug.shape[0])
+        batches = 0
+        for start in range(0, X_aug.shape[0], BATCH_SIZE):
+            batch = order[start : start + BATCH_SIZE]
+            _, grads = loss_and_grads(params, X_aug[batch], y_aug[batch])
+            optimizer.step(params, grads)
+            batches += 1
+        assert batches == MINI_BATCHES
+        entry = _history_entry(epoch, params, X_aug, y_aug, X_test, y_test)
+        history.append(entry)
+        if verbose and (epoch == 1 or epoch % 5 == 0 or epoch == EPOCHS):
+            print(
+                f" {epoch:>5}  {entry['train_loss']:>10.4f}  {entry['train_acc'] * 100:>8.1f}%  "
+                f"{entry['test_loss']:>8.4f}  {entry['test_acc'] * 100:>7.1f}%"
+            )
+
+    elapsed = time.perf_counter() - started
+
+    # Round every exported parameter to 7 decimals, then evaluate with exactly
+    # these numbers. The JS engine uses the same rounded float64 values.
+    rounded_params = {
+        name: np.array(_round_nested(value, WEIGHT_DECIMALS), dtype=np.float64)
+        for name, value in params.items()
+    }
+    X_test_export = np.array(_round_nested(X_test, WEIGHT_DECIMALS), dtype=np.float64)
+    probs_test, _ = forward(rounded_params, X_test_export)
+    test_loss, test_acc = evaluate(rounded_params, X_test_export, y_test)
+    train_loss, train_acc = evaluate(rounded_params, X_aug, y_aug)
+    predictions = np.argmax(probs_test, axis=1)
+    misclassified = [int(i) for i in np.flatnonzero(predictions != y_test)]
+
+    # The exported history is rounded to the same precision as the parameters.
+    for entry in history:
+        entry["W3"] = _round_nested(np.array(entry["W3"], dtype=np.float64), WEIGHT_DECIMALS)
+        for key in ("train_loss", "train_acc", "test_loss", "test_acc"):
+            entry[key] = round(float(entry[key]), 7)
+    history[-1] = {
+        "epoch": EPOCHS,
+        "train_loss": round(float(train_loss), 7),
+        "train_acc": round(float(train_acc), 7),
+        "test_loss": round(float(test_loss), 7),
+        "test_acc": round(float(test_acc), 7),
+        "W3": _round_nested(rounded_params["W3"], WEIGHT_DECIMALS),
+    }
+
+    model = {
+        "meta": {
+            "title": "Handwritten digits",
+            "version": "1.0.0",
+            "architecture": list(ARCHITECTURE),
+            "dtype": "float64",
+            "epochs": EPOCHS,
+            "batch_size": BATCH_SIZE,
+            "mini_batches": MINI_BATCHES,
+            "learning_rate": LEARNING_RATE,
+            "beta1": BETA1,
+            "beta2": BETA2,
+            "epsilon": ADAM_EPS,
+            "init_seed": INIT_SEED,
+            "shuffle_seed": SHUFFLE_SEED,
+            "split_seed": SEED,
+            "train_samples": int(X_train.shape[0]),
+            "augmented_train_samples": int(X_aug.shape[0]),
+            "test_samples": int(X_test.shape[0]),
+            "augment_shifts": [list(s) for s in AUGMENT_SHIFTS],
+            "weight_decimals": WEIGHT_DECIMALS,
+            "train_seconds": round(elapsed, 2),
+            "final_train_loss": round(float(train_loss), 7),
+            "final_train_accuracy": round(float(train_acc), 7),
+            "final_test_loss": round(float(test_loss), 7),
+            "final_test_accuracy": round(float(test_acc), 7),
+            "misclassified_count": len(misclassified),
+        },
+        "architecture": list(ARCHITECTURE),
+        "weights": {
+            name: _round_nested(rounded_params[name], WEIGHT_DECIMALS)
+            for name in ("W1", "W2", "W3")
+        },
+        "biases": {
+            name: _round_nested(rounded_params[name], WEIGHT_DECIMALS)
+            for name in ("b1", "b2", "b3")
+        },
+        "history": history,
+        "test_images": _round_nested(X_test_export, WEIGHT_DECIMALS),
+        "test_labels": [int(v) for v in y_test],
+        "misclassified": misclassified,
+        "test_probabilities": [
+            [round(float(v), 12) for v in row] for row in probs_test
+        ],
+    }
+    return model, rounded_params, elapsed
+
+
+def export_model(model: dict, path: Path = MODEL_PATH) -> None:
+    """Write the compact JSON payload used by the viewer and the Node tests."""
+    text = json.dumps(model, separators=(",", ":"), ensure_ascii=True)
+    path.write_text(text + "\n", encoding="utf-8", newline="\n")
+
+
+def print_training_summary(model: dict, elapsed: float) -> None:
+    meta = model["meta"]
+    correct = meta["test_samples"] - len(model["misclassified"])
+    print()
+    print(f"Training finished in {elapsed:.2f}s")
+    print(f"Final train loss: {meta['final_train_loss']:.4f}  accuracy: {meta['final_train_accuracy'] * 100:.2f}%")
+    print(f"Final test loss:  {meta['final_test_loss']:.4f}  (rounded weights, 7 decimals)")
+    print(
+        f"Final test accuracy: {meta['final_test_accuracy'] * 100:.2f}% "
+        f"({correct} / {meta['test_samples']} held-out digits)"
+    )
+    print(f"Misclassified indices ({len(model['misclassified'])}): {model['misclassified']}")
+    print(f"Wrote {MODEL_PATH.name} ({MODEL_PATH.stat().st_size:,} bytes)")
+
+
 def print_data_report() -> None:
     X_train, X_test, y_train, y_test = load_data()
     print("Dataset: UCI Optical Recognition of Handwritten Digits (8x8, 17 levels)")
@@ -292,11 +502,16 @@ def main() -> None:
 
     if "--check" in sys.argv:
         raise SystemExit(0 if print_check_report() else 1)
-    print_data_report()
-    print()
-    print_forward_report()
-    print()
-    print_check_report()
+    if "--report" in sys.argv:
+        print_data_report()
+        print()
+        print_forward_report()
+        print()
+        print_check_report()
+        return
+    model, _, elapsed = train_model()
+    export_model(model)
+    print_training_summary(model, elapsed)
 
 
 if __name__ == "__main__":
