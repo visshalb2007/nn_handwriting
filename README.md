@@ -390,3 +390,9 @@ character-playground release. The release page carries `character-playground-2.0
 (static site + source + docs); model-pack checksums are in
 [RELEASE_NOTES.md](RELEASE_NOTES.md). Older releases: v1.1.0 (single-file 12×12 digits) and
 v1.0.0 (8×8 digits).
+
+---
+
+## License
+
+Released under the MIT License. See [LICENSE](LICENSE) for details.
