@@ -533,9 +533,9 @@ def train_model(verbose: bool = True) -> tuple[dict, dict[str, np.ndarray], floa
         "explorer_samples": len(samples),
         "explorer_misclassified": len(explorer["misclassified_ids"]),
         "preprocess": {
-            "name": "raster-64 -> bbox -> area-average longest side to 10 px -> centre of mass in 12x12 -> peak-normalize",
+            "name": "raster-64 -> bbox -> area-average longest side to 12 px -> centre of mass in 12x12 -> peak-normalize (digits fill the full 12x12 field, matching the bicubic-upsampled 8x8 training images)",
             "raster_size": 64,
-            "target_extent": INPUT_SIDE - 2,
+            "target_extent": INPUT_SIDE,
             "grid_side": INPUT_SIDE,
             "normalize": "peak-1",
             "source_side": SOURCE_SIDE,

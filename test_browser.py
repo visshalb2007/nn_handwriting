@@ -118,8 +118,8 @@ def pad_stroke(page, points):
 
 
 def draw_three(page):
-    pad_stroke(page, [(100, 90), (128, 68), (168, 60), (208, 68), (224, 96), (204, 128), (168, 146), (140, 150)])
-    pad_stroke(page, [(140, 150), (182, 158), (216, 180), (228, 210), (212, 240), (176, 256), (132, 254), (96, 238)])
+    pad_stroke(page, [(120, 76), (150, 60), (185, 58), (215, 72), (224, 100), (206, 128), (176, 144), (152, 150)])
+    pad_stroke(page, [(152, 150), (186, 154), (214, 170), (228, 198), (220, 228), (194, 250), (158, 258), (122, 250), (100, 234)])
     page.wait_for_timeout(180)
 
 
@@ -742,8 +742,9 @@ def test_shortcuts_fullscreen_help_demo_and_demo_track_accuracy(open_page):
       }
       return out;
     }""")
+    expected_tracks = {"digits": 5, "upper": 4, "lower": 4, "mixed": 4}
     for mode, tracks in res.items():
-        assert len(tracks) == 4
+        assert len(tracks) == expected_tracks[mode], f"{mode} demo track count"
         for t in tracks:
             assert t["target"] == t["pred"], f"{mode} demo {t}"
             assert t["conf"] > 0.6, f"{mode} demo {t}"

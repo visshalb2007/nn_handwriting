@@ -60,8 +60,11 @@ Release notes and model-pack checksums are in [RELEASE_NOTES.md](RELEASE_NOTES.m
 - **Draw** with mouse, pen or finger. Live inference updates during strokes and commits on
   pointer-up. Undo, `Ctrl+Z`, Clear (`C`) and auto-centring work for every mode.
 - **Play demo** animates pre-recorded, smoothed stroke paths tuned for the active mode:
-  `0, 3, 7, 4` (digits), `A, E, T, X` (uppercase), `a, c, e, t` (lowercase), `A, E, a, n`
+  `0, 3, 7, 4, 6` (digits), `A, E, T, X` (uppercase), `a, c, e, t` (lowercase), `A, E, a, n`
   (mixed case). Demo drawings are never saved to My Tests.
+- **Digit drawing scale matches training:** the digits pack normalises drawn strokes to a
+  **12-cell** target extent so they fill the same 12×12 field as the bicubic-upsampled 8×8
+  training digits (letter packs keep their 16-cell extent inside the 20×20 grid).
 - **Prediction panel:** predicted character, confidence, **top-2 gap**, an **Ambiguous** badge
   when softmax confidence < 60% or the top-2 margin < 15 points, the **top five predictions**
   by default, and **View all classes** for the complete 10 / 26 / 52-class distribution.
