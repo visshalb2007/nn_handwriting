@@ -164,7 +164,7 @@ the restored best epoch so the exported top-level weights always equal the final
   (v1.1.0 digit dump) are removed. `Digits.html` is now a tiny redirect to
   `./index.html#digits`; use `index.html` as the entry point.
 - **Old single-file release:** the self-contained v1.1.0 `Digits.html` remains attached to the
-  [v1.1.0 release](https://github.com/visshalb2007/nn_handwriting/releases/tag/v1.1.0) for
+  [v1.1.0 release](https://github.com/visshalb2007/handwriting-playground/releases/tag/v1.1.0) for
   offline use.
 - **Retraining dependencies:** pinned runtime `requirements.txt`; core tests
   `requirements-dev.txt`; alphabet retraining `requirements-train.txt` (adds PyTorch and
@@ -281,9 +281,9 @@ weights and accuracy reproduce exactly; the preserved-weight digest asserted in
 
 ## Earlier releases
 
-- **[v1.1.0](https://github.com/visshalb2007/nn_handwriting/releases/tag/v1.1.0)** —
+- **[v1.1.0](https://github.com/visshalb2007/handwriting-playground/releases/tag/v1.1.0)** —
   single-file `Digits.html` digit demo on 12 × 12 inputs (144 → 32 → 16 → 10, 5,338
   parameters), 45 epochs, 98.33% (354 / 360) on the preserved UCI split. Its release assets
   remain available for fully offline use.
-- **[v1.0.0](https://github.com/visshalb2007/nn_handwriting/releases/tag/v1.0.0)** — first
+- **[v1.0.0](https://github.com/visshalb2007/handwriting-playground/releases/tag/v1.0.0)** — first
   digit demo on raw 8 × 8 inputs (64 → 32 → 16 → 10, 2,778 parameters), 97.78% (352 / 360).

@@ -31,8 +31,8 @@ The playground is a static site that **lazy-loads model packs with `fetch()`**, 
 folder over HTTP (Python's built-in server is enough; nothing is sent to the internet):
 
 ```bash
-git clone https://github.com/visshalb2007/nn_handwriting.git
-cd nn_handwriting
+git clone https://github.com/visshalb2007/handwriting-playground.git
+cd handwriting-playground
 python -m http.server 8000
 # open http://127.0.0.1:8000/  (or /index.html)
 ```
@@ -40,9 +40,9 @@ python -m http.server 8000
 No build step is needed to view the app. `Digits.html` is kept only as a redirect for the old
 URL. Opening `index.html` directly from `file://` cannot fetch the model registry; the page
 shows an explicit “serve over HTTP” message in that case. The earlier single-file 8×8 / 12×12
-digit-only demo is still available at the [v1.1.0 release](https://github.com/visshalb2007/nn_handwriting/releases/tag/v1.1.0).
+digit-only demo is still available at the [v1.1.0 release](https://github.com/visshalb2007/handwriting-playground/releases/tag/v1.1.0).
 
-**Latest release:** [v2.0.0](https://github.com/visshalb2007/nn_handwriting/releases/tag/v2.0.0)
+**Latest release:** [v2.0.0](https://github.com/visshalb2007/handwriting-playground/releases/tag/v2.0.0)
 attaches `character-playground-2.0.0.zip`, a ready-to-serve copy of the site and source.
 Release notes and model-pack checksums are in [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
@@ -385,7 +385,7 @@ mobile, Lighthouse 13.8.0 mobile accessibility **100 / 100**, and ~60 fps (59.7 
 
 ## Release
 
-[**v2.0.0**](https://github.com/visshalb2007/nn_handwriting/releases/tag/v2.0.0) is the
+[**v2.0.0**](https://github.com/visshalb2007/handwriting-playground/releases/tag/v2.0.0) is the
 character-playground release. The release page carries `character-playground-2.0.0.zip`
 (static site + source + docs); model-pack checksums are in
 [RELEASE_NOTES.md](RELEASE_NOTES.md). Older releases: v1.1.0 (single-file 12×12 digits) and
